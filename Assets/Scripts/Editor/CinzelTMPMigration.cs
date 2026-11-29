@@ -91,15 +91,8 @@ namespace CuriesCrucible.EditorTools
                 scene = EditorSceneManager.OpenScene(SampleScenePath, OpenSceneMode.Single);
             }
 
-            // 1) Kartu info zombie permanen + data teks bawaan agar tampil di Inspector.
-            ZombieIntroSpotlight[] spotlights = Object.FindObjectsOfType<ZombieIntroSpotlight>(true);
-            for (int i = 0; i < spotlights.Length; i++)
-            {
-                if (spotlights[i] == null) continue;
-                spotlights[i].EditorPopulateCardDataDefaults();
-                spotlights[i].EditorBuildCardPermanently();
-                EditorUtility.SetDirty(spotlights[i]);
-            }
+            // 1) Kartu info zombie kini sepenuhnya dikelola manual di Scene Editor.
+            //    (Tidak ada lagi pembangunan/penyinkinan kartu dari kode.)
 
             // 2) Konversi semua teks legacy uGUI menjadi TextMeshProUGUI.
             GameObject[] roots = scene.GetRootGameObjects();
@@ -123,13 +116,6 @@ namespace CuriesCrucible.EditorTools
                 SanitizeBridgeTexts(bridges[i]);
                 bridges[i].SyncRecipeDrawerFromConfig();
                 EditorUtility.SetDirty(bridges[i]);
-            }
-
-            for (int i = 0; i < spotlights.Length; i++)
-            {
-                if (spotlights[i] == null) continue;
-                spotlights[i].SyncCardVisualsFromConfig();
-                EditorUtility.SetDirty(spotlights[i]);
             }
 
             // 5) Simpan permanen ke SampleScene.
@@ -362,10 +348,6 @@ namespace CuriesCrucible.EditorTools
 
                     Button button = slots[i].GetComponent<Button>();
                     if (button != null) bridge.hotbarButtons[i] = button;
-
-                    Transform key = slots[i].Find("Key_Label");
-                    if (key != null)
-                        bridge.hotbarKeyLabels[i] = key.GetComponent<TextMeshProUGUI>();
 
                     Transform badge = slots[i].Find("Count_Badge");
                     if (badge != null)

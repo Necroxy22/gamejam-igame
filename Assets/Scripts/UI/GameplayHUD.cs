@@ -61,6 +61,25 @@ namespace CuriesCrucible.UI
         public Text notificationText;
         public float notificationDuration = 2.5f;
 
+        [Header("Teks HUD (bisa diedit di Inspector)")]
+        [Tooltip("Format teks HP menara. {0} = HP sekarang, {1} = HP maks.")]
+        [SerializeField] private string towerHealthFormat = "HP: {0} / {1}";
+        [Tooltip("Format judul wave. {0} = wave aktif, {1} = total, {2} = nama wave.")]
+        [SerializeField] private string waveTitleFormat = "Wave {0}/{1} - {2}";
+        [Tooltip("Nama wave saat belum ada data wave.")]
+        [SerializeField] private string defaultWaveName = "Persiapan";
+        [Tooltip("Format status jumlah musuh. {0} = jumlah zombie hidup.")]
+        [SerializeField] private string enemiesFormat = "Musuh: {0}";
+        [SerializeField] private string waveStatusReady = "Bersiap! [SPASI] untuk lanjut";
+        [SerializeField] private string waveStatusComplete = "Semua Gelombang Tuntas!";
+        [SerializeField] private string waveStatusWaiting = "Menunggu gelombang...";
+        [Tooltip("Format badge stok bahan. {0} = jumlah.")]
+        [SerializeField] private string stockFormat = "x{0}";
+        [Tooltip("Format teks slot ramuan. {0} = nomor slot, {1} = nama ramuan.")]
+        [SerializeField] private string potionSlotFormat = "{0}\n{1}";
+        [Tooltip("Format teks slot ramuan kosong. {0} = nomor slot.")]
+        [SerializeField] private string potionSlotEmptyFormat = "{0}\n---";
+
         float _notificationTimer;
 
         void Awake()
@@ -219,7 +238,7 @@ namespace CuriesCrucible.UI
 
             if (towerHealthText != null)
             {
-                towerHealthText.text = "HP: " + current + " / " + max;
+                towerHealthText.text = string.Format(towerHealthFormat, current, max);
             }
         }
 
@@ -230,33 +249,33 @@ namespace CuriesCrucible.UI
 
             int currentWave = Mathf.Max(0, waveManager.CurrentWaveIndex + 1);
             int totalWave = Mathf.Max(1, waveManager.TotalWaves);
-            string waveName = waveManager.CurrentWave != null ? waveManager.CurrentWave.waveName : "Persiapan";
+            string waveName = waveManager.CurrentWave != null ? waveManager.CurrentWave.waveName : defaultWaveName;
 
             if (waveTitleText != null)
             {
-                waveTitleText.text = "Wave " + currentWave + "/" + totalWave + " - " + waveName;
+                waveTitleText.text = string.Format(waveTitleFormat, currentWave, totalWave, waveName);
             }
 
             if (waveStatusText != null)
             {
                 if (waveManager.IsWaveActive)
                 {
-                    waveStatusText.text = "Musuh: " + waveManager.AliveZombies;
+                    waveStatusText.text = string.Format(enemiesFormat, waveManager.AliveZombies);
                     waveStatusText.color = UITheme.BrassBright;
                 }
                 else if (waveManager.IsWaitingForNextWave)
                 {
-                    waveStatusText.text = "Bersiap! [SPASI] untuk lanjut";
+                    waveStatusText.text = waveStatusReady;
                     waveStatusText.color = UITheme.SelectionGlow;
                 }
                 else if (waveManager.IsGameComplete)
                 {
-                    waveStatusText.text = "Semua Gelombang Tuntas!";
+                    waveStatusText.text = waveStatusComplete;
                     waveStatusText.color = UITheme.PHNeutral;
                 }
                 else
                 {
-                    waveStatusText.text = "Menunggu gelombang...";
+                    waveStatusText.text = waveStatusWaiting;
                     waveStatusText.color = UITheme.ParchmentBorder;
                 }
             }
@@ -271,16 +290,16 @@ namespace CuriesCrucible.UI
             if (alchemy.ingredientStock != null && alchemy.ingredientStock.Length >= 4)
             {
                 if (ingredientBaseStockText != null)
-                    ingredientBaseStockText.text = "x" + alchemy.ingredientStock[(int)IngredientType.BahanBasa_Biru];
+                    ingredientBaseStockText.text = string.Format(stockFormat, alchemy.ingredientStock[(int)IngredientType.BahanBasa_Biru]);
 
                 if (ingredientCoolStockText != null)
-                    ingredientCoolStockText.text = "x" + alchemy.ingredientStock[(int)IngredientType.BahanPendingin_Cyan];
+                    ingredientCoolStockText.text = string.Format(stockFormat, alchemy.ingredientStock[(int)IngredientType.BahanPendingin_Cyan]);
 
                 if (ingredientAcidStockText != null)
-                    ingredientAcidStockText.text = "x" + alchemy.ingredientStock[(int)IngredientType.BahanAsam_Merah];
+                    ingredientAcidStockText.text = string.Format(stockFormat, alchemy.ingredientStock[(int)IngredientType.BahanAsam_Merah]);
 
                 if (ingredientCatalystStockText != null)
-                    ingredientCatalystStockText.text = "x" + alchemy.ingredientStock[(int)IngredientType.BahanKatalis_Kuning];
+                    ingredientCatalystStockText.text = string.Format(stockFormat, alchemy.ingredientStock[(int)IngredientType.BahanKatalis_Kuning]);
             }
 
             RefreshPotions();
@@ -315,12 +334,12 @@ namespace CuriesCrucible.UI
                 {
                     if (hasPotion && potion != null)
                     {
-                        potionSlotTexts[i].text = (i + 1) + "\n" + ShortenName(potion.displayName);
+                        potionSlotTexts[i].text = string.Format(potionSlotFormat, i + 1, ShortenName(potion.displayName));
                         potionSlotTexts[i].color = Color.white;
                     }
                     else
                     {
-                        potionSlotTexts[i].text = (i + 1) + "\n---";
+                        potionSlotTexts[i].text = string.Format(potionSlotEmptyFormat, i + 1);
                         potionSlotTexts[i].color = new Color(0.6f, 0.5f, 0.4f, 0.5f);
                     }
                 }

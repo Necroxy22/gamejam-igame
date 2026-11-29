@@ -1,4 +1,5 @@
 using UnityEngine;
+using CuriesCrucible.Audio;
 
 public class Persistentmusic : MonoBehaviour
 {
@@ -6,14 +7,21 @@ public class Persistentmusic : MonoBehaviour
 
     void Awake()
     {
-        // Jika sudah ada pemutar musik dari scene sebelumnya, hancurkan yang baru
+        // Nonaktifkan AudioSource lokal agar tidak tumpang tindih dengan GameAudioManager
+        AudioSource src = GetComponent<AudioSource>();
+        if (src != null)
+        {
+            src.Stop();
+            src.playOnAwake = false;
+            src.enabled = false;
+        }
+
         if (instance != null && instance != this)
         {
             Destroy(gameObject);
             return;
         }
 
-        // Simpan objek ini agar tidak ikut hancur saat pindah scene
         instance = this;
         DontDestroyOnLoad(gameObject);
     }

@@ -34,6 +34,12 @@ namespace CuriesCrucible.UI
 
         public void Show()
         {
+            if (SteampunkGameFlowUI.Instance != null)
+            {
+                SteampunkGameFlowUI.Instance.ShowPause();
+                return;
+            }
+
             if (panelRoot != null)
                 panelRoot.SetActive(true);
             else
@@ -44,6 +50,12 @@ namespace CuriesCrucible.UI
 
         public void Resume()
         {
+            if (SteampunkGameFlowUI.Instance != null)
+            {
+                SteampunkGameFlowUI.Instance.Resume();
+                return;
+            }
+
             if (panelRoot != null)
                 panelRoot.SetActive(false);
             else

@@ -10,6 +10,7 @@ GameObject:
   m_Component:
   - component: {fileID: 4105362945620786471}
   - component: {fileID: 4105362945620786468}
+  - component: {fileID: 4105362945620786467}
   m_Layer: 0
   m_Name: Wizard
   m_TagString: Untagged
@@ -17,6 +18,26 @@ GameObject:
   m_NavMeshLayer: 0
   m_StaticEditorFlags: 0
   m_IsActive: 1
+--- !u!114 &4105362945620786467
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 4105362945620786469}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 7b3e9c1d4a2f4e8db6c5a1f0e9d8c7b6, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: 
+  minX: -1.25
+  maxX: 1.25
+  moveSpeed: 2.5
+  enableInput: 0
+  wizardAnimator: {fileID: 4105362945620786468}
+  throwOrigin: {fileID: 0}
+  handReach: 0.52
+  handHeight: 1.48
 --- !u!4 &4105362945620786471
 Transform:
   m_ObjectHideFlags: 0

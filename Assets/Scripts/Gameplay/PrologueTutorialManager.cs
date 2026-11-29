@@ -13,14 +13,17 @@ namespace CuriesCrucible.Gameplay
     public enum PrologueState
     {
         NotStarted,
-        Phase0_CleanScreen,          // Sembunyikan HUD & pemain, tahan WaveManager
-        Phase1_PanZoomToBalcony,     // Kamera zoom halus ke pintu balkon
-        Phase1_MarieAppear,          // Marie fade-in dan melangkah maju
-        Phase2_SpawnZombie,          // Spawn 1 Zombie Asam pelan
-        Phase2_ZoomZombie,           // Kamera zoom ke zombie
-        Phase2_MarieSpeechBubble,    // Gelembung dialog narasi ilmiah Marie
+        Intro1_FadeOutScreen,        // State 1: Screen_Fade_Overlay alpha 1 -> 0 menampilkan seluruh arena penuh
+        Intro1b_HoldFullArena,       // State 1b: Tahan tampilan seluruh arena selama ~2 detik sebelum zoom ke menara
+        Intro2_DelayAndWizardFadeIn, // State 2: Kamera zoom in ke balkon menara lalu Wizard fade in alpha 0 -> 1
+        Intro3_WizardWalkLeft,       // State 3: Wizard jalan ke kiri sedikit & tetap menengok ke kiri
+        Intro4_CameraZoomOutFirst,   // State 4: Kamera zoom out pertama ke overview arena
+        Intro5_SpawnTutorialZombie,  // State 5: Spawn 1 zombie tutorial + jeda singkat
+        Intro6_CameraZoomInZombie,   // State 6: Kamera zoom in menyorot zombie + hold
+        Intro7_CameraZoomOutSecond,  // State 7: Kamera zoom out kedua ke overview arena
+        Intro8_WizardFocusAndSpeech, // State 8: Kamera fokus ke Wizard + tampilkan Marie_SpeechBubble
+        Step1_ScoutZombie,           // State 9+: Lempar 1 ramuan untuk membunuh Tutorial_Scout_Zombie
         Step1_CameraPan,             // Petunjuk tombol A & D untuk pan kamera
-        Step2_HarvestPipes,          // Munculkan gelembung Basa & Pendingin, sorot pipa
         Step3_IntroHUD_BottomPanel,  // Sorot Bottom_panel (stok 4 bahan)
         Step3_IntroHUD_Hotbar,       // Sorot 6 slot Hotbar
         Step4_ClickCraftButton,      // Sorot tombol Crafting di tengah Hotbar
@@ -30,6 +33,11 @@ namespace CuriesCrucible.Gameplay
         Step5_Tour_RecipeDrawer,     // 5d. Buka laci resep otomatis & sorot kartu resep
         Step6_DragIngredients,       // 6a. Instruksikan drag 1x Basa + 1x Pendingin ke kuali
         Step6_ClickBrew,             // 6b. Begitu slot terisi, sorot tombol Simpan (Brew)
+        Step7_CloseCrafting,         // 7. Minta pemain menutup Craft_panel, tunggu tertutup
+        Step7_SelectHotbarSlot,      // 7b. Sorot slot tempat Gel Sabun Beku berada & minta dipilih
+        Step7_DiscardPotionInfo,     // 7c. Tampilkan tips drag-drop buang ramuan dengan tombol Lanjut
+        Step8_HarvestAllBubbles,     // 8. Munculkan 4 bubble & minta panen semua, tunggu selesai
+        Step9_TowerHealthBar,        // 9. Munculkan & sorot Bar Darah Menara (20/20) sebelum wave dimulai
         Conclusion,                  // Pesan penutup sebelum pertarungan
         Completed                    // Tutorial selesai, kontrol normal
     }
@@ -57,6 +65,8 @@ namespace CuriesCrucible.Gameplay
         public MarieCurieController marie;
         [Tooltip("Karakter Wizard di balkon")]
         public GameObject wizard;
+        [Tooltip("Transform Wizard untuk animasi jalan intro (otomatis diambil dari Wizard jika kosong)")]
+        [SerializeField] private Transform wizardTransform;
         public Camera mainCamera;
         public Arena25DCameraRig cameraRig;
         public WaveManager waveManager;
@@ -65,36 +75,78 @@ namespace CuriesCrucible.Gameplay
         public AlchemyManager alchemy;
         public ArenaThrowTargeting throwTargeting;
 
+        [SerializeField] private float moveStepAdvanceDelay = 3f;
+        private bool _hasMovedInStep;
+        private float _moveStepTimer;
+
         [Header("Prefab Zombie Tutorial")]
         [Tooltip("Prefab Zombie Asam untuk opening sinematik")]
         public ZombieChemicalEntity tutorialZombiePrefab;
         public float tutorialZombieMoveSpeed = 0.35f;
 
+        [Header("Pengaturan Sequence Prolog Intro (Tuning Inspector)")]
+        [Tooltip("Durasi fade out Screen_Fade_Overlay (hitam -> transparan) di awal.")]
+        [SerializeField] private float fadeOutDuration = 1.0f;
+        [Tooltip("Durasi kamera menahan tampilan penuh seluruh arena setelah layar terbuka.")]
+        [SerializeField] private float fullArenaHoldDuration = 2.0f;
+        [Tooltip("Jeda singkat di balkon menara sebelum Wizard muncul setelah kamera zoom in.")]
+        [SerializeField] private float delayBeforeWizardAppear = 0.4f;
+        [Tooltip("Durasi fade in kemunculan Wizard.")]
+        [SerializeField] private float wizardFadeInDuration = 0.8f;
+        [Tooltip("Jarak langkah Wizard ke kiri di balkon saat intro.")]
+        [SerializeField] private float wizardWalkLeftDistance = 0.8f;
+        [Tooltip("Kecepatan jalan intro Wizard.")]
+        [SerializeField] private float wizardWalkSpeed = 1.5f;
+        [Tooltip("Centang jika sprite default Wizard menghadap kanan (flipX / scaleX negatif untuk hadap kiri).")]
+        [SerializeField] private bool wizardFaceLeftFlipX = true;
+
         [Header("Pengaturan Sinematik Kamera")]
         public const float FixedCameraZ = -10f;
-        public float balconyZoomSize = 3.50f;
+        public float balconyZoomSize = 3.60f;
         public float zombieZoomSize = 3.60f;
-        public float defaultCameraSize = 4.75f;
+        public float defaultCameraSize = 4.80f;
         public float cameraPanSpeed = 2.8f;
         public float cameraZoomSpeed = 3.2f;
+        [Tooltip("Orthographic size saat kamera zoom out overview arena.")]
+        [SerializeField] private float overviewOrthoSize = 4.80f;
+        [Tooltip("Orthographic size saat kamera zoom in ke zombie tutorial.")]
+        [SerializeField] private float zombieZoomOrthoSize = 3.20f;
+        [Tooltip("Orthographic size saat kamera fokus ke Wizard di balkon.")]
+        [SerializeField] private float wizardFocusOrthoSize = 3.60f;
+        [Tooltip("Kecepatan transisi posisi dan zoom kamera selama cutscene.")]
+        [SerializeField] private float cameraTransitionSpeed = 3.5f;
+        [Tooltip("Jeda singkat setelah zombie tutorial spawn sebelum kamera zoom in.")]
+        [SerializeField] private float zombieAppearDelay = 0.4f;
+        [Tooltip("Durasi kamera menahan sorotan pada zombie tutorial setelah sampai.")]
+        [SerializeField] private float zombieZoomHoldDuration = 1.5f;
 
         [Header("Referensi Background Arena")]
         public SpriteRenderer arenaBackgroundRenderer;
 
-        [Header("Narasi & Dialog (Cinzel SDF)")]
+        [Header("Narasi & Dialog Sinematik (Typewriter)")]
+        public string[] speechSentences = new string[]
+        {
+            "Oh tidak! Itu spesimen mutasi Asam (H+) milik Mr. Seven yang kabur dari laboratorium!",
+            "Korosinya bisa melarutkan fondasi menara... Aku harus menetralkannya dengan senyawa Basa dan Pendingin!"
+        };
+
         [TextArea(3, 6)]
         public string marieDialogueText =
             "Oh tidak! Itu spesimen mutasi Asam (H<size=70%><sup>+</sup></size>) milik Mr. Seven yang kabur dari laboratorium pusat kemarin!\n\n" +
             "Korosinya bisa melarutkan fondasi menara - aku harus menetralkannya dengan senyawa Basa kuat (OH<size=70%><sup>-</sup></size>) dan pendingin!";
 
         [Header("Teks Langkah Tutorial (Cinzel SDF)")]
-        public string step1Title = "GERAKAN KARAKTER & BALKON";
+        public string step1ScoutTitle = "BUANG ZOMBIE ASAM!";
         [TextArea(2, 4)]
-        public string step1Instruction = "Gunakan tombol [A] dan [D] (atau Panah Kiri/Kanan) untuk menggerakkan Marie Curie di sepanjang balkon laboratorium!";
+        public string step1ScoutInstruction = "Zombie Asam (H+) menyerang menara! Klik Zombie Asam tersebut di arena untuk melempar ramuan Basa yang sudah siap di tanganmu dan hancurkan!";
+
+        public string step1Title = "GERAKAN PENYIHIR DI BALKON";
+        [TextArea(2, 4)]
+        public string step1Instruction = "Gunakan tombol [A] dan [D] (atau Panah Kiri/Kanan) untuk menggerakkan karakter penyihir (Wizard) ke kiri dan ke kanan di sepanjang balkon menara!";
 
         public string step2Title = "PIPA DISTILASI MENARA";
         [TextArea(2, 4)]
-        public string step2Instruction = "Pipa distilasi menara memproduksi bahan kimia dasar secara berkala. Klik gelembung Basa (Biru) dan Pendingin (Cyan) untuk memanennya!";
+        public string step2Instruction = "Pipa distilasi di menara akan memproduksi bahan kimia dasar. Gelembung panen baru akan muncul setelah kamu selesai meracik ramuan pertama!";
 
         public string step3aTitle = "DISPLAY BAHAN DASAR";
         [TextArea(2, 4)]
@@ -130,11 +182,41 @@ namespace CuriesCrucible.Gameplay
 
         public string step6BrewTitle = "SIMPAN RAMUAN KE HOTBAR";
         [TextArea(2, 4)]
-        public string step6BrewInstruction = "Campuran siap bereaksi! Klik tombol [Simpan] untuk meracik Gel Sabun Beku ke dalam Hotbar!";
+        public string step6BrewInstruction = "Campuran siap bereaksi! Klik kotak [Hasil] untuk meracik Gel Sabun Beku ke dalam Hotbar!";
+
+        public string step7CloseTitle = "TUTUP PANEL CRAFTING";
+        [TextArea(2, 4)]
+        public string step7CloseInstruction = "Ramuan berhasil dibuat! Sekarang tutup panel Crafting dengan tombol [Close] (atau tekan [C] / [Tab]) untuk kembali ke menara.";
+
+        public string step7SelectHotbarTitle = "PILIH SLOT HOTBAR";
+        [TextArea(2, 4)]
+        public string step7SelectHotbarInstruction = "Ramuanmu masuk ke slot Hotbar! Klik slot tersebut (atau tekan angka 1–6) untuk memilih ramuan yang siap dilempar.";
+
+        public string step7DiscardInfoTitle = "TIPS: BUANG RAMUAN";
+        [TextArea(2, 4)]
+        public string step7DiscardInfoInstruction = "Setiap slot menampung maksimal 8 ramuan. Jika ingin mengosongkan slot, drag & drop ikon slot ke area mana pun di luar kotak untuk membuang 1x ramuan.";
+
+        public string step8HarvestTitle = "PANEN GELEMBUNG MENARA";
+        [TextArea(3, 6)]
+        public string step8HarvestInstruction = "Pipa distilasi di atas menara menghasilkan 4 bahan kimia dasar (Basa, Pendingin, Asam, Katalis) secara berkala. Gelembung yang muncul bisa diklik untuk memanen dan mengisi ulang stok bahan.\n\nSekarang, klik keempat gelembung yang muncul di atas menara untuk memanennya!";
+
+        public string step9TowerHealthTitle = "BAR DARAH MENARA";
+        [TextArea(2, 4)]
+        public string step9TowerHealthInstruction = "Ini adalah Bar Darah Menara (20/20). Jaga agar tidak habis diserang zombie! Jika darah menara habis, pertahanan runtuh dan permainan berakhir.";
 
         public string conclusionTitle = "PERSIAPAN SELESAI!";
         [TextArea(2, 4)]
         public string conclusionInstruction = "Ramuan Gel Sabun Beku siap di Hotbar Slot 1! Pilih slot 1 lalu klik jalur arena untuk melemparkannya ke arah Zombie Asam!";
+
+        [Header("Label UI Tutorial (bisa diedit di Inspector)")]
+        [Tooltip("Judul gelembung dialog Marie Curie.")]
+        public string speechBubbleTitle = "MARIE CURIE  -  WIZARD ALKEMIS";
+        [Tooltip("Format badge langkah. {0} = nomor langkah, {1} = total langkah.")]
+        public string stepBadgeFormat = "LANGKAH {0} DARI {1}";
+        [Tooltip("Label tombol lanjut pada kotak instruksi.")]
+        public string continueLabelText = "LANJUT  [SPACE]";
+        [Tooltip("Label tombol lewati tutorial.")]
+        public string skipButtonLabel = "LEWATI TUTORIAL  [ESC]";
 
         [Header("Warna Tema Spotlight & UI")]
         public Color goldAccentColor = new Color(1f, 0.88f, 0.45f, 1f); // #FFE073
@@ -162,9 +244,91 @@ namespace CuriesCrucible.Gameplay
         // Tracking aksi pemain untuk melangkah
         bool _playerPressedA;
         bool _playerPressedD;
-        bool _harvestedBaseOrCoolant;
+        bool _playerMovedWizardLeft;
+        bool _playerMovedWizardRight;
+        float _wizardStartX;
+        const float MinWizardMoveDistance = 0.5f;
 
-        // UI Overlay Elements
+        // Tracking langkah lempar zombie scout
+        bool _scoutDead;
+        float _scoutDeathTimer;
+        int _lastScoutPotionStock;
+        float _scoutMissTimer;
+        const float ScoutMissReGiveDelay = 1.5f;
+        const float ScoutDeathPause = 0.6f;
+
+        // Tracking sequence intro cutscene
+        Vector3 _wizardInitialPos;
+        Vector3 _wizardInitialScale = Vector3.one;
+        bool _hasWizardInitialState;
+        float _wizardWalkTargetX;
+        float _wizardAppearTimer;
+        float _zombieZoomHoldTimer;
+        bool _introSpeechStarted;
+
+        [Header("Referensi UI Tutorial (Permanent Scene Hierarchy)")]
+        [Tooltip("Canvas root UI Tutorial Prolog")]
+        public Canvas tutorialCanvas;
+
+        [Header("Cutout Spotlight & Dimmer Panels")]
+        [Tooltip("Panel dimmer sisi atas lubang spotlight")]
+        public RectTransform dimmerTop;
+        [Tooltip("Panel dimmer sisi bawah lubang spotlight")]
+        public RectTransform dimmerBottom;
+        [Tooltip("Panel dimmer sisi kiri lubang spotlight")]
+        public RectTransform dimmerLeft;
+        [Tooltip("Panel dimmer sisi kanan lubang spotlight")]
+        public RectTransform dimmerRight;
+        [Tooltip("Panel dimmer layar penuh saat gelap total (opsional)")]
+        public RectTransform dimmerFull;
+        [Tooltip("Bingkai emas berlubang untuk menyorot target spotlight")]
+        public RectTransform spotlightFrame;
+        [Tooltip("4 garis tepi bingkai spotlight untuk efek animasi pulse (opsional)")]
+        public Image[] spotlightBorders;
+
+        [Header("Screen Fade Overlay")]
+        [Tooltip("Image overlay hitam untuk transisi fade-in di awal cutscene")]
+        public Image screenFadeOverlay;
+
+        [Header("Balon Dialog Marie (Speech Bubble)")]
+        [Tooltip("Root GameObject balon dialog Marie Curie")]
+        public GameObject speechBubbleRoot;
+        [Tooltip("CanvasGroup balon dialog untuk kontrol transparansi fade")]
+        public CanvasGroup speechBubbleCanvasGroup;
+        [Tooltip("Teks judul pembicara pada balon dialog")]
+        public TextMeshProUGUI speechBubbleTitleText;
+        [Tooltip("Teks isi percakapan pada balon dialog (efek typewriter)")]
+        public TextMeshProUGUI speechBubbleBodyText;
+
+        [Header("Kotak Instruksi Tutorial (Instruction Box)")]
+        [Tooltip("Root GameObject kotak instruksi langkah tutorial")]
+        public GameObject instructionBoxRoot;
+        [Tooltip("Teks badge nomor langkah (misal: 'LANGKAH 1 DARI 8')")]
+        public TextMeshProUGUI instructionStepBadge;
+        [Tooltip("Teks judul instruksi langkah tutorial")]
+        public TextMeshProUGUI instructionTitleText;
+        [Tooltip("Teks instruksi detail tutorial")]
+        public TextMeshProUGUI instructionBodyText;
+        [Tooltip("Tombol Lanjut pada kotak instruksi (untuk step tour)")]
+        public Button instructionContinueButton;
+        [Tooltip("Label teks tombol Lanjut (misal: 'LANJUT [SPACE]')")]
+        public TextMeshProUGUI instructionContinueLabel;
+
+        [Header("Tombol Lewati Tutorial (Skip Button)")]
+        [Tooltip("Root GameObject tombol lewati tutorial (pojok kanan atas)")]
+        public GameObject skipButtonRoot;
+        [Tooltip("Komponen Button tombol lewati tutorial")]
+        public Button skipButton;
+
+        [Header("Referensi HUD Eksternal")]
+        [Tooltip("Tombol Pause di HUD yang disembunyikan selama tutorial prolog berlangsung.")]
+        [SerializeField] private GameObject pauseButtonObject;
+        [Tooltip("World-Space Canvas Health Bar Menara (Tower_Body/canvashealthbar).")]
+        [SerializeField] private GameObject towerHealthBarCanvasObject;
+        [Tooltip("RectTransform Slider Health Bar Menara untuk target cutout spotlight.")]
+        [SerializeField] private RectTransform towerHealthBarTarget;
+
+        // Internal Cached References
         Canvas _tutorialCanvas;
         RectTransform _canvasRt;
         RectTransform _dimmerTop;
@@ -174,15 +338,20 @@ namespace CuriesCrucible.Gameplay
         RectTransform _dimmerFull;
         RectTransform _spotlightFrameRt;
         Image[] _spotlightBorders;
-
-        // Speech Bubble Marie
+        Image _screenFadeOverlay;
         GameObject _speechBubbleRoot;
         RectTransform _speechBubbleRt;
+        CanvasGroup _speechBubbleCg;
         TextMeshProUGUI _speechBubbleTitleText;
         TextMeshProUGUI _speechBubbleBodyText;
-        Button _speechBubbleContinueButton;
 
-        // Instruction Box
+        int _currentSentenceIndex;
+        int _currentCharIndex;
+        float _typewriterTimer;
+        float _sentencePauseTimer;
+        bool _isSentenceComplete;
+        bool _isFadingOutBubble;
+        float _bubbleFadeAlpha;
         GameObject _instructionBoxRoot;
         RectTransform _instructionBoxRt;
         TextMeshProUGUI _instructionStepBadge;
@@ -190,14 +359,15 @@ namespace CuriesCrucible.Gameplay
         TextMeshProUGUI _instructionBodyText;
         Button _instructionContinueButton;
         TextMeshProUGUI _instructionContinueLabel;
-
-        // Skip Button
         GameObject _skipButtonRoot;
         Button _skipButton;
 
         RectTransform _currentSpotlightTarget;
+        Vector2 _currentSpotlightPadding;
         bool _spotlightActive;
         float _spotlightPulseTimer;
+        int _lastScreenWidth;
+        int _lastScreenHeight;
 
         void Awake()
         {
@@ -217,6 +387,7 @@ namespace CuriesCrucible.Gameplay
         {
             EnsureArenaActive();
             ResolveReferences();
+            BindTutorialUI();
             HideMariePlaceholder();
 
             if (runTutorialOnStart)
@@ -241,13 +412,58 @@ namespace CuriesCrucible.Gameplay
             }
 
             float dt = Time.unscaledDeltaTime;
-            _stateTimer += dt;
+            float introDt = Time.timeScale > 0f ? Time.deltaTime : dt;
+            _stateTimer += IsIntroCutsceneState(CurrentState) ? introDt : dt;
 
-            HandleCameraAnimation(dt);
+            HandleCameraAnimation(IsIntroCutsceneState(CurrentState) ? introDt : dt);
+            if (_spotlightActive && _currentSpotlightTarget != null &&
+                (Screen.width != _lastScreenWidth || Screen.height != _lastScreenHeight))
+            {
+                UpdateCutoutDimmer(_currentSpotlightPadding);
+            }
             HandleSpotlightPulse(dt);
             HandleGlobalInput();
 
-            UpdateStateMachine(dt);
+            UpdateStateMachine(IsIntroCutsceneState(CurrentState) ? introDt : dt);
+        }
+
+        static bool IsIntroCutsceneState(PrologueState state)
+        {
+            return state == PrologueState.Intro1_FadeOutScreen ||
+                   state == PrologueState.Intro1b_HoldFullArena ||
+                   state == PrologueState.Intro2_DelayAndWizardFadeIn ||
+                   state == PrologueState.Intro3_WizardWalkLeft ||
+                   state == PrologueState.Intro4_CameraZoomOutFirst ||
+                   state == PrologueState.Intro5_SpawnTutorialZombie ||
+                   state == PrologueState.Intro6_CameraZoomInZombie ||
+                   state == PrologueState.Intro7_CameraZoomOutSecond ||
+                   state == PrologueState.Intro8_WizardFocusAndSpeech;
+        }
+
+        /// <summary>
+        /// True ketika tutorial berada pada tahap tur &amp; praktik di dalam Craft_panel (Step 5 - Step 6),
+        /// sehingga panel crafting tidak boleh tertutup sebelum ramuan selesai diracik (anti-softlock).
+        /// </summary>
+        public static bool IsCraftPanelLockedByTutorial()
+        {
+            if (Instance == null)
+                return false;
+
+            PrologueState s = Instance.CurrentState;
+            return s == PrologueState.Step5_Tour_Stock ||
+                   s == PrologueState.Step5_Tour_Cauldron ||
+                   s == PrologueState.Step5_Tour_PHResult ||
+                   s == PrologueState.Step5_Tour_RecipeDrawer ||
+                   s == PrologueState.Step6_DragIngredients ||
+                   s == PrologueState.Step6_ClickBrew;
+        }
+
+        void EnsureCraftPanelOpenForTutorialStep()
+        {
+            if (uiBridge != null && uiBridge.craftPanel != null && !uiBridge.craftPanel.activeSelf)
+            {
+                uiBridge.OpenCraftPanel();
+            }
         }
 
         void LateUpdate()
@@ -261,6 +477,12 @@ namespace CuriesCrucible.Gameplay
         public void ResolveReferences()
         {
             if (wizard == null) wizard = GameObject.Find("Wizard");
+            if (wizardTransform == null && wizard != null) wizardTransform = wizard.transform;
+            if (wizard == null && wizardTransform != null) wizard = wizardTransform.gameObject;
+            if (wizard != null && wizard.GetComponent<WizardController>() == null)
+            {
+                wizard.AddComponent<WizardController>();
+            }
             if (mainCamera == null) mainCamera = Camera.main;
             if (cameraRig == null) cameraRig = FindObjectOfType<Arena25DCameraRig>();
             if (marie == null) marie = FindObjectOfType<MarieCurieController>();
@@ -279,7 +501,53 @@ namespace CuriesCrucible.Gameplay
                 }
             }
 
-            EnsureTutorialUI();
+            ResolveUIReferences();
+            ResolvePauseButtonObject();
+            ResolveTowerHealthBarReferences();
+            BindTutorialUI();
+        }
+
+        void ResolveTowerHealthBarReferences()
+        {
+            if (towerHealthBarCanvasObject == null)
+            {
+                GameObject found = GameObject.Find("Tower_Body/canvashealthbar");
+                if (found == null)
+                    found = GameObject.Find("canvashealthbar");
+                if (found == null)
+                {
+                    Canvas[] allCanvases = FindObjectsOfType<Canvas>(true);
+                    for (int i = 0; i < allCanvases.Length; i++)
+                    {
+                        if (allCanvases[i] != null &&
+                            allCanvases[i].gameObject.name.Equals("canvashealthbar", StringComparison.OrdinalIgnoreCase))
+                        {
+                            found = allCanvases[i].gameObject;
+                            break;
+                        }
+                    }
+                }
+                towerHealthBarCanvasObject = found;
+            }
+
+            if (towerHealthBarTarget == null && towerHealthBarCanvasObject != null)
+            {
+                Slider slider = towerHealthBarCanvasObject.GetComponentInChildren<Slider>(true);
+                if (slider != null)
+                    towerHealthBarTarget = slider.GetComponent<RectTransform>();
+                else
+                    towerHealthBarTarget = towerHealthBarCanvasObject.GetComponent<RectTransform>();
+            }
+        }
+
+        void ResolvePauseButtonObject()
+        {
+            if (pauseButtonObject != null)
+                return;
+
+            GameplayUIBridge bridge = uiBridge != null ? uiBridge : GameplayUIBridge.Instance;
+            if (bridge != null && bridge.pauseOpenButton != null)
+                pauseButtonObject = bridge.pauseOpenButton.gameObject;
         }
 
         // ------------------------------------------------------------------
@@ -315,20 +583,27 @@ namespace CuriesCrucible.Gameplay
 
         public void StartPrologueTutorial()
         {
+            Time.timeScale = 1f;
             EnsureArenaActive();
             ResolveReferences();
-            EnsureTutorialUI();
+            BindTutorialUI();
 
             // Tahan ZombieIntroSpotlight agar tidak muncul mendahului/menimpa tutorial prolog
             ZombieIntroSpotlight.IsPausedByTutorial = true;
 
-            // Pastikan Z Main Camera terkunci pada -10f di awal tutorial dan berada di dalam batas BG_Arena
+            // Kamera langsung menampilkan seluruh arena secara penuh sejak awal (sebelum layar hitam dibuka)
+            if (cameraRig != null)
+            {
+                cameraRig.enabled = false;
+            }
+            Vector3 fullArenaPos = GetArenaCenterWorldPos();
+            fullArenaPos.z = FixedCameraZ;
             if (mainCamera == null) mainCamera = Camera.main;
             if (mainCamera != null)
             {
-                float safeSize = ClampCameraZoom(defaultCameraSize);
-                mainCamera.orthographicSize = safeSize;
-                mainCamera.transform.position = ClampCameraPositionToBounds(mainCamera.transform.position, safeSize);
+                float fullArenaZoom = ClampCameraZoom(overviewOrthoSize > 0f ? overviewOrthoSize : defaultCameraSize);
+                mainCamera.orthographicSize = fullArenaZoom;
+                mainCamera.transform.position = ClampCameraPositionToBounds(fullArenaPos, fullArenaZoom);
             }
 
             // Pastikan seluruh dimmer spotlight nonaktif total (alpha = 0f) di awal sinematik
@@ -352,7 +627,7 @@ namespace CuriesCrucible.Gameplay
                 marie.enableInput = false;
             }
 
-            // Sembunyikan UI HUD utama
+            // Sembunyikan UI HUD utama & tombol pause selama tutorial
             if (uiBridge != null)
             {
                 if (uiBridge.bottomPanel != null) uiBridge.bottomPanel.SetActive(false);
@@ -360,21 +635,69 @@ namespace CuriesCrucible.Gameplay
                 if (uiBridge.hotbarRoot != null) uiBridge.hotbarRoot.SetActive(false);
                 if (uiBridge.craftPanel != null) uiBridge.craftPanel.SetActive(false);
             }
+            ResolvePauseButtonObject();
+            if (pauseButtonObject != null)
+                pauseButtonObject.SetActive(false);
 
-            // Sembunyikan pipa panen sementara
+            // Sembunyikan Health Bar menara selama awal tutorial hingga langkah terakhir
+            ResolveTowerHealthBarReferences();
+            if (towerHealthBarCanvasObject != null)
+                towerHealthBarCanvasObject.SetActive(false);
+
+            // Sembunyikan pipa panen sementara & hentikan produksi bubble selama tutorial awal
             if (harvestPipes != null)
             {
+                harvestPipes.productionEnabled = false;
                 harvestPipes.gameObject.SetActive(false);
+            }
+
+            // Stok awal 4 bahan dasar = masing-masing 1 (cukup untuk 1x peracikan tutorial).
+            if (alchemy != null && alchemy.ingredientStock != null)
+            {
+                for (int i = 0; i < alchemy.ingredientStock.Length && i < 4; i++)
+                    alchemy.ingredientStock[i] = 1;
             }
 
             // Sembunyikan / nonaktifkan placeholder kotak merah Marie
             HideMariePlaceholder();
 
-            // Sembunyikan karakter Wizard (alpha = 0)
+            // State 1: Menara kosong tanpa Wizard (Wizard disembunyikan & kontrol dinonaktifkan selama intro)
+            Transform wizT = GetWizardTransform();
+            if (wizT != null)
+            {
+                _wizardInitialPos = wizT.position;
+                _wizardInitialScale = wizT.localScale;
+                _hasWizardInitialState = true;
+
+                var wc = wizT.GetComponent<WizardController>();
+                if (wc != null)
+                {
+                    wc.enableInput = false;
+                    wc.enabled = false;
+                }
+            }
+            SetWizardWalkAnimation(false);
             SetWizardAlpha(0f);
 
-            // Mulai Fase 0
-            ChangeState(PrologueState.Phase0_CleanScreen);
+            // Sembunyikan pop-up instruksi, bubble dialog, dan tombol skip saat layar masih hitam pekat
+            if (_instructionBoxRoot != null) _instructionBoxRoot.SetActive(false);
+            if (_skipButtonRoot != null) _skipButtonRoot.SetActive(false);
+            if (_speechBubbleRoot != null) _speechBubbleRoot.SetActive(false);
+
+            // Layar hitam pekat untuk fade-out pembuka
+            if (_screenFadeOverlay != null)
+            {
+                _screenFadeOverlay.gameObject.SetActive(true);
+                _screenFadeOverlay.raycastTarget = true;
+                _screenFadeOverlay.color = Color.black;
+            }
+
+            _introSpeechStarted = false;
+            _wizardAppearTimer = 0f;
+            _zombieZoomHoldTimer = 0f;
+
+            // Mulai State 1 — Fade Out Layar Pembuka dengan tampilan seluruh arena penuh
+            ChangeState(PrologueState.Intro1_FadeOutScreen);
         }
 
         // ------------------------------------------------------------------
@@ -385,134 +708,271 @@ namespace CuriesCrucible.Gameplay
         {
             switch (CurrentState)
             {
-                case PrologueState.Phase0_CleanScreen:
-                    if (_stateTimer >= 0.8f)
+                case PrologueState.Intro1_FadeOutScreen:
+                    // State 1: Fade out Screen_Fade_Overlay (alpha 1 -> 0) menampilkan seluruh arena penuh tanpa Wizard
+                    float fadeOutDur = Mathf.Max(0.05f, fadeOutDuration);
+                    float fadeOutProgress = Mathf.Clamp01(_stateTimer / fadeOutDur);
+                    if (_screenFadeOverlay != null)
                     {
-                        // Kamera zoom in ke arah balkon Marie Curie
-                        Vector3 balconyPos = GetBalconyWorldPos();
-                        balconyPos.z = -10f;
-                        StartCameraTransition(balconyPos, balconyZoomSize, 1.4f);
-                        ChangeState(PrologueState.Phase1_PanZoomToBalcony);
+                        _screenFadeOverlay.color = new Color(0f, 0f, 0f, 1f - fadeOutProgress);
+                    }
+
+                    if (fadeOutProgress >= 1f)
+                    {
+                        if (_screenFadeOverlay != null)
+                        {
+                            _screenFadeOverlay.color = new Color(0f, 0f, 0f, 0f);
+                            _screenFadeOverlay.raycastTarget = false;
+                            _screenFadeOverlay.gameObject.SetActive(false);
+                        }
+
+                        // Aktifkan Skip_Button sejak awal cutscene setelah layar terbuka
+                        if (_skipButtonRoot != null)
+                            _skipButtonRoot.SetActive(true);
+
+                        ChangeState(PrologueState.Intro1b_HoldFullArena);
                     }
                     break;
 
-                case PrologueState.Phase1_PanZoomToBalcony:
-                    if (!_isCamMoving && _stateTimer >= 1.4f)
+                case PrologueState.Intro1b_HoldFullArena:
+                    // State 1b: Tahan pemandangan seluruh arena secara penuh selama ~2 detik
+                    if (_stateTimer >= Mathf.Max(0f, fullArenaHoldDuration))
                     {
-                        ChangeState(PrologueState.Phase1_MarieAppear);
+                        Vector3 balconyTarget = GetBalconyWorldPos();
+                        balconyTarget.z = FixedCameraZ;
+                        float targetZoom = wizardFocusOrthoSize > 0f ? wizardFocusOrthoSize : balconyZoomSize;
+                        StartCameraTransition(balconyTarget, targetZoom, 1.0f);
+                        _wizardAppearTimer = 0f;
+                        ChangeState(PrologueState.Intro2_DelayAndWizardFadeIn);
                     }
                     break;
 
-                case PrologueState.Phase1_MarieAppear:
-                    // Fade-in Wizard (alpha 0 -> 1 dalam 1 detik)
-                    float wizardFadeAlpha = Mathf.Clamp01(_stateTimer / 1.0f);
-                    SetWizardAlpha(wizardFadeAlpha);
-
-                    if (_stateTimer >= 1.2f)
+                case PrologueState.Intro2_DelayAndWizardFadeIn:
+                    // State 2: Tunggu kamera zoom in ke balkon menara, lalu Wizard fade in halus (0 -> 1)
+                    if (_isCamMoving)
                     {
-                        // Spawn Scout Zombie
-                        SpawnTutorialZombie();
-                        ChangeState(PrologueState.Phase2_SpawnZombie);
+                        SetWizardAlpha(0f);
+                        break;
+                    }
+
+                    _wizardAppearTimer += dt;
+                    if (_wizardAppearTimer < delayBeforeWizardAppear)
+                    {
+                        SetWizardAlpha(0f);
+                        break;
+                    }
+
+                    float fadeInDur = Mathf.Max(0.05f, wizardFadeInDuration);
+                    float fadeInElapsed = _wizardAppearTimer - delayBeforeWizardAppear;
+                    float fadeInProgress = Mathf.Clamp01(fadeInElapsed / fadeInDur);
+                    SetWizardAlpha(fadeInProgress);
+                    SetWizardWalkAnimation(false);
+
+                    if (fadeInProgress >= 1f)
+                    {
+                        SetWizardAlpha(1f);
+                        Transform wt = GetWizardTransform();
+                        float startX = wt != null ? wt.position.x : 0f;
+                        _wizardWalkTargetX = startX - Mathf.Abs(wizardWalkLeftDistance);
+                        SetWizardFacingLeft();
+                        ChangeState(PrologueState.Intro3_WizardWalkLeft);
                     }
                     break;
 
-                case PrologueState.Phase2_SpawnZombie:
-                    // Balik scale.x Wizard menjadi negatif agar menoleh ke kiri (arah jalur datang zombie)
+                case PrologueState.Intro3_WizardWalkLeft:
+                    // State 3: Wizard jalan sedikit ke kiri di balkon sambil menghadap ke kiri
                     SetWizardFacingLeft();
-
-                    if (_stateTimer >= 1.0f)
+                    Transform walkT = GetWizardTransform();
+                    if (walkT == null || Mathf.Abs(wizardWalkLeftDistance) <= 0.001f)
                     {
-                        // Kamera geser membidik Zombie Asam yang merayap masuk
-                        if (_spawnedScoutZombie != null)
+                        SetWizardWalkAnimation(false);
+                        StartCameraTransition(GetArenaCenterWorldPos(), overviewOrthoSize, 1.0f);
+                        ChangeState(PrologueState.Intro4_CameraZoomOutFirst);
+                        break;
+                    }
+
+                    SetWizardWalkAnimation(true);
+                    Vector3 wPos = walkT.position;
+                    wPos.x = Mathf.MoveTowards(wPos.x, _wizardWalkTargetX, Mathf.Max(0.1f, wizardWalkSpeed) * dt);
+                    walkT.position = wPos;
+
+                    if (Mathf.Abs(wPos.x - _wizardWalkTargetX) <= 0.005f)
+                    {
+                        wPos.x = _wizardWalkTargetX;
+                        walkT.position = wPos;
+                        SetWizardWalkAnimation(false);
+                        SetWizardFacingLeft();
+
+                        StartCameraTransition(GetArenaCenterWorldPos(), overviewOrthoSize, 1.0f);
+                        ChangeState(PrologueState.Intro4_CameraZoomOutFirst);
+                    }
+                    break;
+
+                case PrologueState.Intro4_CameraZoomOutFirst:
+                    // State 4: Kamera zoom out pertama agar jalur datangnya zombie terlihat
+                    if (!_isCamMoving)
+                    {
+                        ChangeState(PrologueState.Intro5_SpawnTutorialZombie);
+                    }
+                    break;
+
+                case PrologueState.Intro5_SpawnTutorialZombie:
+                    // State 5: Spawn zombie tutorial + jeda singkat sebelum kamera zoom in ke zombie
+                    if (_zombiePathFollower != null)
+                    {
+                        _zombiePathFollower.moveSpeed = tutorialZombieMoveSpeed;
+                    }
+
+                    if (_spawnedScoutZombie == null)
+                    {
+                        // Fallback jika prefab zombie tidak tersedia
+                        Vector3 balconyTarget = GetBalconyWorldPos();
+                        balconyTarget.z = FixedCameraZ;
+                        StartCameraTransition(balconyTarget, wizardFocusOrthoSize, 1.0f);
+                        ChangeState(PrologueState.Intro8_WizardFocusAndSpeech);
+                        break;
+                    }
+
+                    if (_stateTimer >= zombieAppearDelay)
+                    {
+                        Vector3 zTarget = _spawnedScoutZombie.transform.position;
+                        zTarget.z = FixedCameraZ;
+                        StartCameraTransition(zTarget, zombieZoomOrthoSize, 1.0f);
+                        _zombieZoomHoldTimer = 0f;
+                        ChangeState(PrologueState.Intro6_CameraZoomInZombie);
+                    }
+                    break;
+
+                case PrologueState.Intro6_CameraZoomInZombie:
+                    // State 6: Kamera zoom in menyorot zombie tutorial lalu hold beberapa saat
+                    if (_zombiePathFollower != null)
+                    {
+                        _zombiePathFollower.moveSpeed = tutorialZombieMoveSpeed;
+                    }
+
+                    if (_spawnedScoutZombie != null)
+                    {
+                        Vector3 zPos = _spawnedScoutZombie.transform.position;
+                        zPos.z = FixedCameraZ;
+                        _camTargetPos = ClampCameraPositionToBounds(zPos, _camTargetSize);
+
+                        if (!_isCamMoving && mainCamera != null)
                         {
-                            Vector3 zombiePos = _spawnedScoutZombie.transform.position;
-                            zombiePos.z = -10f;
-                            StartCameraTransition(zombiePos, zombieZoomSize, 1.5f);
-                            ChangeState(PrologueState.Phase2_ZoomZombie);
+                            Vector3 followPos = Vector3.Lerp(mainCamera.transform.position, _camTargetPos, dt * cameraTransitionSpeed);
+                            followPos.z = FixedCameraZ;
+                            mainCamera.transform.position = followPos;
                         }
-                        else
+                    }
+
+                    if (!_isCamMoving)
+                    {
+                        _zombieZoomHoldTimer += dt;
+                        if (_zombieZoomHoldTimer >= zombieZoomHoldDuration)
                         {
-                            ChangeState(PrologueState.Phase2_MarieSpeechBubble);
+                            StartCameraTransition(GetArenaCenterWorldPos(), overviewOrthoSize, 1.0f);
+                            ChangeState(PrologueState.Intro7_CameraZoomOutSecond);
                         }
                     }
                     break;
 
-                case PrologueState.Phase2_ZoomZombie:
-                    if (!_isCamMoving && _stateTimer >= 1.2f)
+                case PrologueState.Intro7_CameraZoomOutSecond:
+                    // State 7: Kamera zoom out kedua kembali ke overview arena
+                    if (_zombiePathFollower != null)
                     {
-                        // Hentikan gerak zombie asam sementara
-                        if (_zombiePathFollower != null)
-                        {
-                            _zombiePathFollower.moveSpeed = 0f;
-                        }
+                        _zombiePathFollower.moveSpeed = 0f;
+                    }
 
-                        // Munculkan gelembung dialog Marie Curie
-                        ShowMarieSpeechBubble(marieDialogueText, () => {
-                            // Sembunyikan zombie asam sementara agar pemain fokus belajar UI
-                            if (_spawnedScoutZombie != null)
-                            {
-                                _spawnedScoutZombie.gameObject.SetActive(false);
-                            }
-
-                            // Kamera kembali ke framing normal arena
-                            StartCameraTransition(new Vector3(0f, 0f, -10f), defaultCameraSize, 1.2f);
-                            ChangeState(PrologueState.Step1_CameraPan);
-                        });
-
-                        ChangeState(PrologueState.Phase2_MarieSpeechBubble);
+                    if (!_isCamMoving)
+                    {
+                        Vector3 wizTarget = GetBalconyWorldPos();
+                        wizTarget.z = FixedCameraZ;
+                        StartCameraTransition(wizTarget, wizardFocusOrthoSize, 1.0f);
+                        _introSpeechStarted = false;
+                        ChangeState(PrologueState.Intro8_WizardFocusAndSpeech);
                     }
                     break;
 
-                case PrologueState.Phase2_MarieSpeechBubble:
-                    // Menunggu tombol Lanjut / Space pada speech bubble
-                    UpdateSpeechBubblePosition();
+                case PrologueState.Intro8_WizardFocusAndSpeech:
+                    // State 8: Kamera fokus ke Wizard, lalu tampilkan Marie_SpeechBubble ("Oh tidak!...")
+                    if (_zombiePathFollower != null)
+                    {
+                        _zombiePathFollower.moveSpeed = 0f;
+                    }
+
+                    if (!_isCamMoving && !_introSpeechStarted)
+                    {
+                        _introSpeechStarted = true;
+                        SetWizardFacingLeft();
+                        StartAutomaticSpeechBubble();
+                    }
+
+                    if (_introSpeechStarted)
+                    {
+                        UpdateSpeechBubblePosition();
+                        UpdateAutomaticSpeechBubble(dt);
+                    }
+                    break;
+
+                case PrologueState.Step1_ScoutZombie:
+                    UpdateScoutZombieStep(dt);
                     break;
 
                 case PrologueState.Step1_CameraPan:
+                    if (Time.timeScale != 1f)
+                        Time.timeScale = 1f;
+
+                    if (cameraRig == null)
+                        cameraRig = FindObjectOfType<Arena25DCameraRig>();
+                    if (cameraRig != null && !cameraRig.enabled)
+                    {
+                        cameraRig.enabled = true;
+                    }
+
+                    if (wizard == null)
+                        wizard = GameObject.Find("Wizard");
+                    if (wizard != null)
+                    {
+                        var wc = wizard.GetComponent<WizardController>();
+                        if (wc == null) wc = wizard.AddComponent<WizardController>();
+                        if (!wc.enabled || !wc.enableInput)
+                        {
+                            wc.enabled = true;
+                            wc.enableInput = true;
+                        }
+                    }
+
                     if (!_isCamMoving)
                     {
-                        // Buka kunci pergerakan horizontal Marie Curie di balkon
-                        if (marie != null)
-                        {
-                            marie.enableInput = true;
-                        }
-
                         // Tampilkan Top_panel HUD
                         if (uiBridge != null && uiBridge.topPanel != null)
                             uiBridge.topPanel.SetActive(true);
 
-                        // Pantau input A / D serta panah kiri/kanan dan axis horizontal
-                        if (Input.GetKey(KeyCode.A) || Input.GetKey(KeyCode.LeftArrow) || Input.GetAxisRaw("Horizontal") < -0.1f)
-                            _playerPressedA = true;
-                        if (Input.GetKey(KeyCode.D) || Input.GetKey(KeyCode.RightArrow) || Input.GetAxisRaw("Horizontal") > 0.1f)
-                            _playerPressedD = true;
-
-                        ShowInstructionBox(1, 6, step1Title, step1Instruction, false, null);
-
-                        if (_playerPressedA && _playerPressedD && _stateTimer >= 1.2f)
+                        // Pantau pergerakan karakter Wizard ke kiri dan/atau ke kanan
+                        if (wizard != null)
                         {
-                            ChangeState(PrologueState.Step2_HarvestPipes);
+                            float deltaX = wizard.transform.position.x - _wizardStartX;
+                            if (deltaX <= -MinWizardMoveDistance)
+                                _playerMovedWizardLeft = true;
+                            if (deltaX >= MinWizardMoveDistance)
+                                _playerMovedWizardRight = true;
                         }
-                    }
-                    break;
 
-                case PrologueState.Step2_HarvestPipes:
-                    // Aktifkan Tower_Harvest_Pipes dan paksa spawn gelembung Basa & Pendingin
-                    if (harvestPipes != null)
-                    {
-                        harvestPipes.gameObject.SetActive(true);
-                        harvestPipes.ForceSpawnBubble(IngredientType.BahanBasa_Biru);
-                        harvestPipes.ForceSpawnBubble(IngredientType.BahanPendingin_Cyan);
-                    }
+                        ShowInstructionBox(2, 8, step1Title, step1Instruction, false, null);
 
-                    // Sorot area pipa menara
-                    HighlightWorldPosition(GetBalconyWorldPos() + new Vector3(0f, -0.2f, 0f), new Vector2(280f, 220f));
-                    ShowInstructionBox(2, 6, step2Title, step2Instruction, false, null);
+                        if (!_hasMovedInStep && (_playerMovedWizardLeft || _playerMovedWizardRight))
+                        {
+                            _hasMovedInStep = true;
+                            _moveStepTimer = 0f;
+                        }
 
-                    // Dengarkan panen via event atau pengecekan stok
-                    if (_harvestedBaseOrCoolant || (alchemy != null && (alchemy.ingredientStock[0] > 0 || alchemy.ingredientStock[1] > 0)))
-                    {
-                        ChangeState(PrologueState.Step3_IntroHUD_BottomPanel);
+                        if (_hasMovedInStep)
+                        {
+                            _moveStepTimer += dt;
+                            if (_moveStepTimer >= moveStepAdvanceDelay)
+                            {
+                                ChangeState(PrologueState.Step3_IntroHUD_BottomPanel);
+                            }
+                        }
                     }
                     break;
 
@@ -529,7 +989,7 @@ namespace CuriesCrucible.Gameplay
                     {
                         HighlightRectTransform(uiBridge.bottomPanel.GetComponent<RectTransform>());
                     }
-                    ShowInstructionBox(3, 6, step3aTitle, step3aInstruction, true, () => {
+                    ShowInstructionBox(3, 8, step3aTitle, step3aInstruction, true, () => {
                         ChangeState(PrologueState.Step3_IntroHUD_Hotbar);
                     });
                     break;
@@ -540,7 +1000,7 @@ namespace CuriesCrucible.Gameplay
                     {
                         HighlightRectTransform(uiBridge.hotbarRoot.GetComponent<RectTransform>());
                     }
-                    ShowInstructionBox(3, 6, step3bTitle, step3bInstruction, true, () => {
+                    ShowInstructionBox(3, 8, step3bTitle, step3bInstruction, true, () => {
                         ChangeState(PrologueState.Step4_ClickCraftButton);
                     });
                     break;
@@ -551,7 +1011,7 @@ namespace CuriesCrucible.Gameplay
                     {
                         HighlightRectTransform(uiBridge.centerBrewButton.GetComponent<RectTransform>());
                     }
-                    ShowInstructionBox(4, 6, step4Title, step4Instruction, false, null);
+                    ShowInstructionBox(4, 8, step4Title, step4Instruction, false, null);
 
                     // Wajib tunggu pemain membuka Craft_panel
                     if (uiBridge != null && uiBridge.craftPanel != null && uiBridge.craftPanel.activeSelf)
@@ -561,46 +1021,55 @@ namespace CuriesCrucible.Gameplay
                     break;
 
                 case PrologueState.Step5_Tour_Stock:
+                    EnsureCraftPanelOpenForTutorialStep();
                     // Sorot panel bahan dasar di kiri Craft_panel
                     Transform leftSub = uiBridge != null && uiBridge.craftPanel != null ? uiBridge.craftPanel.transform.Find("Resep") : null;
                     if (leftSub != null) HighlightRectTransform(leftSub as RectTransform);
 
-                    ShowInstructionBox(5, 6, step5aTitle, step5aInstruction, true, () => {
+                    ShowInstructionBox(5, 8, step5aTitle, step5aInstruction, true, () => {
                         ChangeState(PrologueState.Step5_Tour_Cauldron);
                     });
                     break;
 
                 case PrologueState.Step5_Tour_Cauldron:
+                    EnsureCraftPanelOpenForTutorialStep();
                     // Sorot slot1 & slot2 kuali di kanan
                     Transform s1 = uiBridge != null && uiBridge.craftPanel != null ? uiBridge.craftPanel.transform.Find("Craft/slot1") : null;
                     if (s1 != null) HighlightRectTransform(s1 as RectTransform, new Vector2(180f, 110f));
 
-                    ShowInstructionBox(5, 6, step5bTitle, step5bInstruction, true, () => {
+                    ShowInstructionBox(5, 8, step5bTitle, step5bInstruction, true, () => {
                         ChangeState(PrologueState.Step5_Tour_PHResult);
                     });
                     break;
 
                 case PrologueState.Step5_Tour_PHResult:
+                    EnsureCraftPanelOpenForTutorialStep();
                     // Sorot indikator pH & Hasil
                     Transform ph = uiBridge != null && uiBridge.craftPanel != null ? uiBridge.craftPanel.transform.Find("Craft/Hasil") : null;
                     if (ph != null) HighlightRectTransform(ph as RectTransform, new Vector2(160f, 130f));
 
-                    ShowInstructionBox(5, 6, step5cTitle, step5cInstruction, true, () => {
+                    ShowInstructionBox(5, 8, step5cTitle, step5cInstruction, true, () => {
                         ChangeState(PrologueState.Step5_Tour_RecipeDrawer);
                     });
                     break;
 
                 case PrologueState.Step5_Tour_RecipeDrawer:
+                    EnsureCraftPanelOpenForTutorialStep();
                     // Buka Laci Resep otomatis
                     if (uiBridge != null && !uiBridge.IsRecipeDrawerOpen)
                     {
                         uiBridge.OpenRecipeDrawer();
                     }
 
-                    Transform drawerWin = uiBridge != null && uiBridge.craftPanel != null ? uiBridge.craftPanel.transform.Find("Recipe_Drawer_Window") : null;
+                    // Targetkan referensi langsung RecipeDrawerRoot (fallback cari "Recipe_Drawer" di Craft_panel)
+                    Transform drawerWin = (uiBridge != null && uiBridge.RecipeDrawerRoot != null)
+                        ? uiBridge.RecipeDrawerRoot.transform
+                        : (uiBridge != null && uiBridge.craftPanel != null
+                            ? (uiBridge.craftPanel.transform.Find("Recipe_Drawer") ?? uiBridge.craftPanel.transform.Find("Recipe_Drawer_Window"))
+                            : null);
                     if (drawerWin != null) HighlightRectTransform(drawerWin as RectTransform);
 
-                    ShowInstructionBox(5, 6, step5dTitle, step5dInstruction, true, () => {
+                    ShowInstructionBox(5, 8, step5dTitle, step5dInstruction, true, () => {
                         // Tutup laci resep
                         if (uiBridge != null) uiBridge.CloseRecipeDrawer();
                         ChangeState(PrologueState.Step6_DragIngredients);
@@ -608,9 +1077,10 @@ namespace CuriesCrucible.Gameplay
                     break;
 
                 case PrologueState.Step6_DragIngredients:
+                    EnsureCraftPanelOpenForTutorialStep();
                     // Instruksikan drag Basa + Pendingin ke kuali
                     ClearCutoutSpotlight();
-                    ShowInstructionBox(6, 6, step6DragTitle, step6DragInstruction, true, () => {
+                    ShowInstructionBox(6, 8, step6DragTitle, step6DragInstruction, true, () => {
                         if (alchemy != null)
                         {
                             if (!alchemy.slot1Filled && alchemy.ingredientStock != null && alchemy.ingredientStock[0] > 0)
@@ -634,12 +1104,13 @@ namespace CuriesCrucible.Gameplay
                     break;
 
                 case PrologueState.Step6_ClickBrew:
-                    // Sorot tombol Simpan (Brew)
-                    if (uiBridge != null && uiBridge.craftBrewButton != null)
+                    EnsureCraftPanelOpenForTutorialStep();
+                    // Sorot kotak Hasil (pengganti tombol Simpan yang sudah dihapus)
+                    if (uiBridge != null && uiBridge.craftResultImage != null)
                     {
-                        HighlightRectTransform(uiBridge.craftBrewButton.GetComponent<RectTransform>());
+                        HighlightRectTransform(uiBridge.craftResultImage.GetComponent<RectTransform>());
                     }
-                    ShowInstructionBox(6, 6, step6BrewTitle, step6BrewInstruction, false, null);
+                    ShowInstructionBox(6, 8, step6BrewTitle, step6BrewInstruction, false, null);
 
                     if (Input.GetKeyDown(KeyCode.Space) || Input.GetKeyDown(KeyCode.Return))
                     {
@@ -648,10 +1119,102 @@ namespace CuriesCrucible.Gameplay
                     }
 
                     // Wajib tunggu pemain meracik hingga masuk ke Hotbar
-                    if (alchemy != null && alchemy.potionStock != null && alchemy.potionStock[0] > 0)
+                    if (alchemy != null && alchemy.GetTotalCount(PotionType.GelSabunBeku) > 0)
                     {
-                        ChangeState(PrologueState.Conclusion);
+                        ChangeState(PrologueState.Step7_CloseCrafting);
                     }
+                    break;
+
+                case PrologueState.Step7_CloseCrafting:
+                    // Minta pemain menutup panel Crafting, tunggu benar-benar tertutup.
+                    ClearCutoutSpotlight();
+                    ShowInstructionBox(7, 8, step7CloseTitle, step7CloseInstruction, false, null);
+
+                    if (uiBridge == null || uiBridge.craftPanel == null || !uiBridge.craftPanel.activeInHierarchy)
+                    {
+                        ChangeState(PrologueState.Step7_SelectHotbarSlot);
+                    }
+                    break;
+
+                case PrologueState.Step7_SelectHotbarSlot:
+                    if (alchemy == null) alchemy = AlchemyManager.Instance ?? FindObjectOfType<AlchemyManager>();
+                    int targetSlot = (alchemy != null) ? alchemy.FindFirstSlotWith(PotionType.GelSabunBeku) : 0;
+                    if (targetSlot < 0)
+                    {
+                        if (alchemy != null)
+                        {
+                            alchemy.AddPotion(PotionType.GelSabunBeku, 1, true);
+                            targetSlot = alchemy.FindFirstSlotWith(PotionType.GelSabunBeku);
+                        }
+                        if (targetSlot < 0) targetSlot = 0;
+                    }
+
+                    // Sorot slot Hotbar tempat Gel Sabun Beku berada
+                    if (uiBridge != null && uiBridge.hotbarSlotRoots != null && targetSlot >= 0 && targetSlot < uiBridge.hotbarSlotRoots.Length && uiBridge.hotbarSlotRoots[targetSlot] != null)
+                    {
+                        HighlightRectTransform(uiBridge.hotbarSlotRoots[targetSlot]);
+                    }
+                    else if (uiBridge != null && uiBridge.hotbarRoot != null)
+                    {
+                        HighlightRectTransform(uiBridge.hotbarRoot.GetComponent<RectTransform>());
+                    }
+
+                    ShowInstructionBox(7, 8, step7SelectHotbarTitle, step7SelectHotbarInstruction, false, null);
+
+                    // Deteksi jika pemain mengklik slot atau menekan hotkey angkanya (1-6)
+                    bool hotkeyPressed = (targetSlot >= 0 && targetSlot < 6) &&
+                        (Input.GetKeyDown((KeyCode)((int)KeyCode.Alpha1 + targetSlot)) || Input.GetKeyDown((KeyCode)((int)KeyCode.Keypad1 + targetSlot)));
+
+                    if (hotkeyPressed && alchemy != null)
+                    {
+                        alchemy.SelectSlot(targetSlot);
+                    }
+
+                    if (_stateTimer > 0.1f && ((alchemy != null && alchemy.selectedSlotIndex == targetSlot) || hotkeyPressed))
+                    {
+                        ChangeState(PrologueState.Step7_DiscardPotionInfo);
+                    }
+                    break;
+
+                case PrologueState.Step7_DiscardPotionInfo:
+                    // Sorot seluruh Hotbar agar pemain dapat melihat tata letak slot
+                    if (uiBridge != null && uiBridge.hotbarRoot != null)
+                    {
+                        HighlightRectTransform(uiBridge.hotbarRoot.GetComponent<RectTransform>());
+                    }
+                    else
+                    {
+                        ClearCutoutSpotlight();
+                    }
+
+                    ShowInstructionBox(7, 8, step7DiscardInfoTitle, step7DiscardInfoInstruction, true, () => {
+                        ChangeState(PrologueState.Step8_HarvestAllBubbles);
+                    });
+                    break;
+
+                case PrologueState.Step8_HarvestAllBubbles:
+                    // Pastikan simulasi berjalan agar TowerPipeHarvester menerima klik panen bubble (anti-softlock).
+                    if (Time.timeScale != 1f)
+                        Time.timeScale = 1f;
+
+                    // Gelembung sudah dipicu sekali di ChangeState. Sorot area keempat bubble
+                    // (bukan badan menara) & tampilkan penjelasan pipa + instruksi panen.
+                    HighlightBubbleArea();
+                    ShowInstructionBox(8, 8, step8HarvestTitle, step8HarvestInstruction, false, null);
+
+                    if (harvestPipes != null && harvestPipes.ActiveBubbleCount() == 0 && _stateTimer >= 0.5f)
+                    {
+                        // Semua bubble dipanen: aktifkan produksi normal & lanjut ke pengenalan Health Bar Menara.
+                        harvestPipes.productionEnabled = true;
+                        ChangeState(PrologueState.Step9_TowerHealthBar);
+                    }
+                    break;
+
+                case PrologueState.Step9_TowerHealthBar:
+                    if (towerHealthBarCanvasObject != null && !towerHealthBarCanvasObject.activeSelf)
+                        towerHealthBarCanvasObject.SetActive(true);
+
+                    HighlightTowerHealthBar();
                     break;
 
                 case PrologueState.Conclusion:
@@ -663,7 +1226,7 @@ namespace CuriesCrucible.Gameplay
                         uiBridge.CloseCraftPanel();
                     }
 
-                    ShowInstructionBox(6, 6, conclusionTitle, conclusionInstruction, true, () => {
+                    ShowInstructionBox(8, 8, conclusionTitle, conclusionInstruction, true, () => {
                         FinishPrologueTutorial();
                     });
                     break;
@@ -671,9 +1234,100 @@ namespace CuriesCrucible.Gameplay
         }
 
         /// <summary>
-        /// Mengeksekusi peracikan ramuan tutorial (Gel Sabun Beku) ke slot 1 Hotbar
-        /// dan memajukan tutorial ke tahap Conclusion.
-        /// Dipanggil saat tombol [Simpan] diklik atau tombol konfirmasi ditekan.
+        /// Langkah lempar ramuan: beri 1 ramuan Basa (Bom Netralisasi) yang efektif vs
+        /// Zombie Asam, sorot zombie, buka input lempar, dan tunggu zombie mati.
+        /// Bila pemain meleset (stok habis tapi zombie hidup), beri ulang 1 ramuan.
+        /// </summary>
+        void UpdateScoutZombieStep(float dt)
+        {
+            if (alchemy == null) alchemy = AlchemyManager.Instance ?? FindObjectOfType<AlchemyManager>();
+
+            // Zombie sudah mati / hancur -> jeda singkat lalu lanjut.
+            bool scoutGone = _spawnedScoutZombie == null || _spawnedScoutZombie.IsDead;
+            if (scoutGone && !_scoutDead)
+            {
+                _scoutDead = true;
+                _scoutDeathTimer = 0f;
+                ClearCutoutSpotlight();
+            }
+
+            if (_scoutDead)
+            {
+                _scoutDeathTimer += dt;
+                if (_scoutDeathTimer >= ScoutDeathPause)
+                {
+                    // Matikan lemparan lagi (fase crafting berikutnya tidak melempar).
+                    if (throwTargeting != null)
+                    {
+                        if (throwTargeting.reticle != null)
+                            throwTargeting.reticle.enabled = false;
+                        throwTargeting.enabled = false;
+                    }
+
+                    ChangeState(PrologueState.Step1_CameraPan);
+                }
+                return;
+            }
+
+            // Sorot zombie yang sedang berjalan.
+            if (_spawnedScoutZombie != null)
+            {
+                HighlightWorldPosition(_spawnedScoutZombie.transform.position + Vector3.up * 0.5f, new Vector2(220f, 200f));
+            }
+
+            ShowInstructionBox(1, 8, step1ScoutTitle, step1ScoutInstruction, false, null);
+
+            // Deteksi lemparan (stok 1 -> 0) untuk memulai hitung jeda "meleset".
+            int stock = (alchemy != null) ? alchemy.GetTotalCount(PotionType.BomNetralisasi) : 0;
+
+            if (stock <= 0 && _lastScoutPotionStock > 0)
+                _scoutMissTimer = 0f;
+
+            if (stock <= 0)
+            {
+                _scoutMissTimer += dt;
+                if (_scoutMissTimer >= ScoutMissReGiveDelay)
+                {
+                    // Meleset / belum kena: beri ulang 1 ramuan.
+                    GiveScoutPotion();
+                    _scoutMissTimer = 0f;
+                }
+            }
+            else
+            {
+                _scoutMissTimer = 0f;
+            }
+
+            _lastScoutPotionStock = stock;
+        }
+
+        /// <summary>
+        /// Kosongkan stok hotbar lalu beri tepat 1 Bom Netralisasi yang efektif
+        /// membunuh Zombie Asam, dan equip slot tersebut.
+        /// </summary>
+        void GiveScoutPotion()
+        {
+            if (alchemy == null) alchemy = AlchemyManager.Instance ?? FindObjectOfType<AlchemyManager>();
+            if (alchemy == null) return;
+
+            alchemy.EnsureHotbarSlots();
+            alchemy.ClearAllPotions();
+
+            // Beri Bom Netralisasi (penetral Asam, 2.5x vs Zombie Asam) ke slot pertama yang kosong
+            int slot = alchemy.AddPotion(PotionType.BomNetralisasi, 1, true);
+            if (slot >= 0)
+            {
+                alchemy.SelectSlot(slot);
+            }
+
+            _lastScoutPotionStock = 1;
+            _scoutMissTimer = 0f;
+        }
+
+        /// <summary>
+        /// Mengeksekusi peracikan ramuan tutorial (Gel Sabun Beku) ke Hotbar
+        /// dan memajukan tutorial ke tahap Step7_CloseCrafting.
+        /// Dipanggil saat kotak [Hasil] diklik atau tombol konfirmasi ditekan.
         /// </summary>
         public void ExecuteTutorialBrew()
         {
@@ -688,13 +1342,17 @@ namespace CuriesCrucible.Gameplay
 
                 alchemy.Brew();
 
-                if (alchemy.potionStock != null)
+                // Pastikan minimal 1 Gel Sabun Beku ada di Hotbar
+                if (alchemy.GetTotalCount(PotionType.GelSabunBeku) <= 0)
                 {
-                    alchemy.potionStock[0] = Mathf.Max(1, alchemy.potionStock[0]);
-                    alchemy.SyncMixedPotionsList();
+                    alchemy.AddPotion(PotionType.GelSabunBeku, 1, true);
                 }
 
-                alchemy.selectedSlotIndex = 0;
+                int slot = alchemy.FindFirstSlotWith(PotionType.GelSabunBeku);
+                if (slot >= 0)
+                {
+                    alchemy.SelectSlot(slot);
+                }
             }
 
             if (uiBridge != null)
@@ -703,7 +1361,7 @@ namespace CuriesCrucible.Gameplay
                 uiBridge.RefreshUI(true);
             }
 
-            ChangeState(PrologueState.Conclusion);
+            ChangeState(PrologueState.Step7_CloseCrafting);
         }
 
         void ChangeState(PrologueState newState)
@@ -711,9 +1369,58 @@ namespace CuriesCrucible.Gameplay
             CurrentState = newState;
             _stateTimer = 0f;
 
-            if (newState == PrologueState.Phase2_SpawnZombie)
+            if (newState == PrologueState.Intro5_SpawnTutorialZombie)
             {
                 SetWizardFacingLeft();
+                if (_spawnedScoutZombie == null)
+                {
+                    SpawnTutorialZombie();
+                }
+            }
+
+            if (newState == PrologueState.Step1_CameraPan)
+            {
+                Time.timeScale = 1f;
+                if (cameraRig == null) cameraRig = FindObjectOfType<Arena25DCameraRig>();
+                if (cameraRig != null)
+                {
+                    cameraRig.enabled = true;
+                }
+                if (wizard == null) wizard = GameObject.Find("Wizard");
+                if (wizard != null)
+                {
+                    var wc = wizard.GetComponent<WizardController>();
+                    if (wc == null) wc = wizard.AddComponent<WizardController>();
+                    wc.enabled = true;
+                    wc.enableInput = true;
+                    _wizardStartX = wizard.transform.position.x;
+                }
+                _isCamMoving = false;
+                _playerPressedA = false;
+                _playerPressedD = false;
+                _playerMovedWizardLeft = false;
+                _playerMovedWizardRight = false;
+                _hasMovedInStep = false;
+                _moveStepTimer = 0f;
+            }
+
+            if (newState == PrologueState.Step1_ScoutZombie)
+            {
+                // Buka input lempar ramuan ke arena.
+                if (throwTargeting != null)
+                    throwTargeting.enabled = true;
+
+                // Tahan/perlambat zombie agar tidak sampai menara sebelum terkena lemparan.
+                if (_zombiePathFollower != null)
+                    _zombiePathFollower.moveSpeed = 0.06f;
+                if (_spawnedScoutZombie != null)
+                    _spawnedScoutZombie.gameObject.SetActive(true);
+
+                // Reset tracking & beri tepat 1 ramuan efektif.
+                _scoutDead = false;
+                _scoutDeathTimer = 0f;
+                _scoutMissTimer = 0f;
+                GiveScoutPotion();
             }
 
             if (newState == PrologueState.Step6_ClickBrew)
@@ -730,14 +1437,82 @@ namespace CuriesCrucible.Gameplay
                 }
                 if (uiBridge != null)
                 {
-                    if (uiBridge.craftBrewButton != null)
-                    {
-                        uiBridge.craftBrewButton.onClick.RemoveAllListeners();
-                        uiBridge.craftBrewButton.onClick.AddListener(ExecuteTutorialBrew);
-                    }
                     uiBridge.RefreshCraftPanel();
                     uiBridge.RefreshUI(true);
                 }
+            }
+
+            if (newState == PrologueState.Step7_SelectHotbarSlot)
+            {
+                if (alchemy == null) alchemy = AlchemyManager.Instance ?? FindObjectOfType<AlchemyManager>();
+                if (alchemy != null)
+                {
+                    alchemy.EnsureHotbarSlots();
+                    int targetSlot = alchemy.FindFirstSlotWith(PotionType.GelSabunBeku);
+                    if (targetSlot < 0)
+                    {
+                        alchemy.AddPotion(PotionType.GelSabunBeku, 1, true);
+                        targetSlot = alchemy.FindFirstSlotWith(PotionType.GelSabunBeku);
+                    }
+
+                    // Jika slot target saat ini sedang aktif terpilih, alihkan ke slot lain
+                    // agar pemain harus berinteraksi (mengklik / menekan angka) untuk memilihnya
+                    if (targetSlot >= 0 && alchemy.selectedSlotIndex == targetSlot)
+                    {
+                        int otherSlot = (targetSlot + 1) % 6;
+                        alchemy.SelectSlot(otherSlot);
+                    }
+                }
+                if (uiBridge != null)
+                {
+                    uiBridge.RefreshUI(true);
+                }
+            }
+
+            if (newState == PrologueState.Step8_HarvestAllBubbles)
+            {
+                // Pastikan timeScale = 1f agar TowerPipeHarvester aktif memproses klik bubble (anti-softlock).
+                Time.timeScale = 1f;
+
+                // Munculkan keempat bubble panen menara sekaligus (sekali saja saat masuk tahap).
+                if (harvestPipes != null)
+                {
+                    harvestPipes.gameObject.SetActive(true);
+                    harvestPipes.ForceSpawnAllBubbles();
+                }
+            }
+
+            if (newState == PrologueState.Step9_TowerHealthBar)
+            {
+                Time.timeScale = 1f;
+                ResolveTowerHealthBarReferences();
+
+                if (towerHealthBarCanvasObject != null)
+                    towerHealthBarCanvasObject.SetActive(true);
+
+                if (TowerHealthManager.Instance != null)
+                    TowerHealthManager.Instance.SyncHealthBarUI();
+
+                HighlightTowerHealthBar();
+                ShowInstructionBox(9, 9, step9TowerHealthTitle, step9TowerHealthInstruction, true, FinishPrologueTutorial);
+            }
+        }
+
+        void HighlightTowerHealthBar()
+        {
+            ResolveTowerHealthBarReferences();
+            if (towerHealthBarTarget != null)
+            {
+                float pad = 24f * GetDynamicScreenScale();
+                HighlightRectTransform(towerHealthBarTarget, new Vector2(pad, pad * 0.8f));
+            }
+            else if (towerHealthBarCanvasObject != null)
+            {
+                HighlightWorldPosition(towerHealthBarCanvasObject.transform.position, new Vector2(360f, 90f));
+            }
+            else
+            {
+                HighlightWorldPosition(GetBalconyWorldPos() + Vector3.up * 1.1f, new Vector2(360f, 90f));
             }
         }
 
@@ -792,12 +1567,23 @@ namespace CuriesCrucible.Gameplay
             return null;
         }
 
+        Vector3 GetArenaCenterWorldPos()
+        {
+            SpriteRenderer bg = GetArenaBackgroundRenderer();
+            if (bg != null)
+            {
+                Vector3 c = bg.bounds.center;
+                return new Vector3(c.x, c.y, FixedCameraZ);
+            }
+            return new Vector3(0f, 0f, FixedCameraZ);
+        }
+
         public float ClampCameraZoom(float requestedSize)
         {
             if (mainCamera == null) mainCamera = Camera.main;
             float aspect = (mainCamera != null && mainCamera.aspect > 0.01f) ? mainCamera.aspect : (16f / 9f);
 
-            float minSize = 3.5f;
+            float minSize = 1.5f;
             float maxSize = 4.79f;
 
             SpriteRenderer bg = GetArenaBackgroundRenderer();
@@ -859,7 +1645,6 @@ namespace CuriesCrucible.Gameplay
             if (mainCamera == null) mainCamera = Camera.main;
             if (mainCamera == null) return;
 
-            // Pastikan orthographicSize selalu dalam rentang aman [3.5f .. max]
             float clampedSize = ClampCameraZoom(mainCamera.orthographicSize);
             if (Mathf.Abs(mainCamera.orthographicSize - clampedSize) > 0.001f)
             {
@@ -904,10 +1689,11 @@ namespace CuriesCrucible.Gameplay
             Vector3 currentPos = mainCamera.transform.position;
             currentPos.z = FixedCameraZ;
 
-            float nextSize = Mathf.Lerp(mainCamera.orthographicSize, _camTargetSize, dt * cameraZoomSpeed);
+            float transitionSpeed = Mathf.Max(0.5f, cameraTransitionSpeed);
+            float nextSize = Mathf.Lerp(mainCamera.orthographicSize, _camTargetSize, dt * transitionSpeed);
             mainCamera.orthographicSize = ClampCameraZoom(nextSize);
 
-            Vector3 rawNextPos = Vector3.Lerp(currentPos, _camTargetPos, dt * cameraPanSpeed);
+            Vector3 rawNextPos = Vector3.Lerp(currentPos, _camTargetPos, dt * transitionSpeed);
             Vector3 nextPos = ClampCameraPositionToBounds(rawNextPos, mainCamera.orthographicSize);
             nextPos.z = FixedCameraZ;
             mainCamera.transform.position = nextPos;
@@ -923,10 +1709,22 @@ namespace CuriesCrucible.Gameplay
             }
         }
 
+        Transform GetWizardTransform()
+        {
+            if (wizardTransform != null) return wizardTransform;
+            if (wizard == null) wizard = GameObject.Find("Wizard");
+            if (wizard != null)
+            {
+                wizardTransform = wizard.transform;
+                return wizardTransform;
+            }
+            return null;
+        }
+
         Vector3 GetBalconyWorldPos()
         {
-            if (wizard == null) wizard = GameObject.Find("Wizard");
-            if (wizard != null) return wizard.transform.position;
+            Transform wt = GetWizardTransform();
+            if (wt != null) return wt.position;
             if (marie != null) return marie.transform.position;
             GameObject b = GameObject.Find("Tower_Balcony");
             if (b != null) return b.transform.position;
@@ -945,6 +1743,9 @@ namespace CuriesCrucible.Gameplay
             _spawnedScoutZombie = Instantiate(tutorialZombiePrefab, spawnPos, Quaternion.identity);
             _spawnedScoutZombie.name = "Tutorial_Scout_Zombie";
 
+            // HP rendah agar 1 lemparan ramuan Basa (Bom Netralisasi) langsung membunuhnya.
+            _spawnedScoutZombie.SetInitialHealth(30);
+
             _zombiePathFollower = _spawnedScoutZombie.GetComponent<PathFollower25D>();
             if (_zombiePathFollower != null)
             {
@@ -962,12 +1763,18 @@ namespace CuriesCrucible.Gameplay
         public void HighlightRectTransform(RectTransform targetRt, Vector2? customPadding = null)
         {
             _currentSpotlightTarget = targetRt;
+            _currentSpotlightPadding = customPadding ?? new Vector2(16f, 16f);
             _spotlightActive = true;
 
             if (_spotlightFrameRt != null)
                 _spotlightFrameRt.gameObject.SetActive(true);
 
-            UpdateCutoutDimmer(customPadding ?? new Vector2(16f, 16f));
+            UpdateCutoutDimmer(_currentSpotlightPadding);
+        }
+
+        static float GetDynamicScreenScale()
+        {
+            return Mathf.Max(0.25f, Screen.height / 1080f);
         }
 
         public void HighlightWorldPosition(Vector3 worldPos, Vector2 screenBoxSize)
@@ -978,8 +1785,55 @@ namespace CuriesCrucible.Gameplay
             if (_spotlightFrameRt != null)
                 _spotlightFrameRt.gameObject.SetActive(true);
 
+            // Skalakan ukuran kotak spotlight secara dinamis berdasarkan tinggi layar aktual (tanpa caching statis).
+            Vector2 scaledBox = screenBoxSize * GetDynamicScreenScale();
             Vector2 screenPoint = mainCamera != null ? (Vector2)mainCamera.WorldToScreenPoint(worldPos) : new Vector2(Screen.width * 0.5f, Screen.height * 0.5f);
-            ApplyCutoutRect(new Rect(screenPoint.x - screenBoxSize.x * 0.5f, screenPoint.y - screenBoxSize.y * 0.5f, screenBoxSize.x, screenBoxSize.y));
+            ApplyCutoutRect(new Rect(screenPoint.x - scaledBox.x * 0.5f, screenPoint.y - scaledBox.y * 0.5f, scaledBox.x, scaledBox.y));
+        }
+
+        /// <summary>
+        /// Sorot area yang mencakup keempat gelembung panen di atas menara (menghitung
+        /// bounding box dari posisi bubble), bukan badan menara. Bila bubble belum
+        /// tersedia, fallback ke area pipa menara.
+        /// </summary>
+        public void HighlightBubbleArea()
+        {
+            if (mainCamera == null) mainCamera = Camera.main;
+
+            bool any = false;
+            float minX = float.MaxValue, maxX = float.MinValue;
+            float minY = float.MaxValue, maxY = float.MinValue;
+
+            if (harvestPipes != null && harvestPipes.pipes != null)
+            {
+                for (int i = 0; i < harvestPipes.pipes.Count; i++)
+                {
+                    TowerPipeHarvester.HarvestPipe pipe = harvestPipes.pipes[i];
+                    if (pipe == null || pipe.bubbleTransform == null) continue;
+
+                    Vector3 sp = mainCamera != null ? (Vector3)mainCamera.WorldToScreenPoint(pipe.bubbleTransform.position) : pipe.bubbleTransform.position;
+                    minX = Mathf.Min(minX, sp.x); maxX = Mathf.Max(maxX, sp.x);
+                    minY = Mathf.Min(minY, sp.y); maxY = Mathf.Max(maxY, sp.y);
+                    any = true;
+                }
+            }
+
+            if (!any)
+            {
+                // Fallback: area pipa menara.
+                HighlightWorldPosition(GetBalconyWorldPos() + new Vector3(0f, -0.2f, 0f), new Vector2(280f, 220f));
+                return;
+            }
+
+            // Skala padding dinamis mengikuti Screen.height / 1080f agar presisi di 540p, 1080p, maupun 4K Fullscreen.
+            float pad = 70f * GetDynamicScreenScale();
+            Rect rect = new Rect(minX - pad, minY - pad, (maxX - minX) + pad * 2f, (maxY - minY) + pad * 2f);
+
+            _currentSpotlightTarget = null;
+            _spotlightActive = true;
+            if (_spotlightFrameRt != null)
+                _spotlightFrameRt.gameObject.SetActive(true);
+            ApplyCutoutRect(rect);
         }
 
         public void SetDimmerAlpha(float alpha)
@@ -1026,7 +1880,7 @@ namespace CuriesCrucible.Gameplay
 
         void UpdateCutoutDimmer(Vector2 padding)
         {
-            if (_currentSpotlightTarget == null || mainCamera == null)
+            if (_currentSpotlightTarget == null)
             {
                 ClearCutoutSpotlight();
                 return;
@@ -1035,11 +1889,32 @@ namespace CuriesCrucible.Gameplay
             Vector3[] corners = new Vector3[4];
             _currentSpotlightTarget.GetWorldCorners(corners);
 
-            Vector2 min = corners[0];
-            Vector2 max = corners[2];
+            Canvas targetCanvas = _currentSpotlightTarget.GetComponentInParent<Canvas>();
+            Camera targetCam = (targetCanvas != null && targetCanvas.renderMode != RenderMode.ScreenSpaceOverlay)
+                ? (targetCanvas.worldCamera != null ? targetCanvas.worldCamera : mainCamera)
+                : null;
 
-            // Jika canvas screen-space overlay
-            Rect screenRect = new Rect(min.x - padding.x, min.y - padding.y, (max.x - min.x) + padding.x * 2f, (max.y - min.y) + padding.y * 2f);
+            float minX = float.MaxValue;
+            float maxX = float.MinValue;
+            float minY = float.MaxValue;
+            float maxY = float.MinValue;
+
+            for (int i = 0; i < 4; i++)
+            {
+                Vector2 sp = targetCam != null
+                    ? RectTransformUtility.WorldToScreenPoint(targetCam, corners[i])
+                    : (Vector2)corners[i];
+                if (sp.x < minX) minX = sp.x;
+                if (sp.x > maxX) maxX = sp.x;
+                if (sp.y < minY) minY = sp.y;
+                if (sp.y > maxY) maxY = sp.y;
+            }
+
+            Rect screenRect = new Rect(
+                minX - padding.x,
+                minY - padding.y,
+                (maxX - minX) + padding.x * 2f,
+                (maxY - minY) + padding.y * 2f);
             ApplyCutoutRect(screenRect);
         }
 
@@ -1047,8 +1922,11 @@ namespace CuriesCrucible.Gameplay
         {
             if (_canvasRt == null) return;
 
-            float screenW = Screen.width;
-            float screenH = Screen.height;
+            _lastScreenWidth = Screen.width;
+            _lastScreenHeight = Screen.height;
+
+            float screenW = Mathf.Max(1f, Screen.width);
+            float screenH = Mathf.Max(1f, Screen.height);
 
             // Pastikan alpha dimmer lembut (maksimal 0.45f) saat spotlight aktif
             SetDimmerAlpha(Mathf.Min(spotlightDimmerAlpha, 0.45f));
@@ -1059,45 +1937,59 @@ namespace CuriesCrucible.Gameplay
             if (_dimmerLeft != null) _dimmerLeft.gameObject.SetActive(true);
             if (_dimmerRight != null) _dimmerRight.gameObject.SetActive(true);
 
-            // Dimmer Top: di atas lubang
-            SetScreenRect(_dimmerTop, 0f, holeRect.yMax, screenW, screenH - holeRect.yMax);
-            // Dimmer Bottom: di bawah lubang
-            SetScreenRect(_dimmerBottom, 0f, 0f, screenW, holeRect.yMin);
-            // Dimmer Left: sisi kiri lubang
-            SetScreenRect(_dimmerLeft, 0f, holeRect.yMin, holeRect.xMin, holeRect.height);
-            // Dimmer Right: sisi kanan lubang
-            SetScreenRect(_dimmerRight, holeRect.xMax, holeRect.yMin, screenW - holeRect.xMax, holeRect.height);
+            // Konversi holeRect ke normalized anchor [0..1] relatif terhadap _canvasRt
+            float xMin, xMax, yMin, yMax;
+            if (_tutorialCanvas != null && _tutorialCanvas.renderMode != RenderMode.ScreenSpaceOverlay)
+            {
+                Camera canvasCam = _tutorialCanvas.worldCamera != null ? _tutorialCanvas.worldCamera : mainCamera;
+                Rect canvasRect = _canvasRt.rect;
+                Vector2 localMin, localMax;
+                RectTransformUtility.ScreenPointToLocalPointInRectangle(_canvasRt, holeRect.min, canvasCam, out localMin);
+                RectTransformUtility.ScreenPointToLocalPointInRectangle(_canvasRt, holeRect.max, canvasCam, out localMax);
 
-            // Posisi Frame Spotlight Emas
+                float cw = Mathf.Max(1f, canvasRect.width);
+                float ch = Mathf.Max(1f, canvasRect.height);
+                xMin = Mathf.Clamp01((localMin.x - canvasRect.xMin) / cw);
+                xMax = Mathf.Clamp01((localMax.x - canvasRect.xMin) / cw);
+                yMin = Mathf.Clamp01((localMin.y - canvasRect.yMin) / ch);
+                yMax = Mathf.Clamp01((localMax.y - canvasRect.yMin) / ch);
+            }
+            else
+            {
+                xMin = Mathf.Clamp01(holeRect.xMin / screenW);
+                xMax = Mathf.Clamp01(holeRect.xMax / screenW);
+                yMin = Mathf.Clamp01(holeRect.yMin / screenH);
+                yMax = Mathf.Clamp01(holeRect.yMax / screenH);
+            }
+
+            if (xMax < xMin) xMax = xMin;
+            if (yMax < yMin) yMax = yMin;
+
+            // Dimmer Top: y [yMax, 1], x [0, 1]
+            SetDimmerNormalizedRect(_dimmerTop, 0f, yMax, 1f, 1f);
+            // Dimmer Bottom: y [0, yMin], x [0, 1]
+            SetDimmerNormalizedRect(_dimmerBottom, 0f, 0f, 1f, yMin);
+            // Dimmer Left: y [yMin, yMax], x [0, xMin]
+            SetDimmerNormalizedRect(_dimmerLeft, 0f, yMin, xMin, yMax);
+            // Dimmer Right: y [yMin, yMax], x [xMax, 1]
+            SetDimmerNormalizedRect(_dimmerRight, xMax, yMin, 1f, yMax);
+
+            // Posisi Frame Spotlight Emas menggunakan normalized anchor yang sama
             if (_spotlightFrameRt != null)
             {
-                Vector2 localPos;
-                if (RectTransformUtility.ScreenPointToLocalPointInRectangle(_canvasRt, holeRect.center, null, out localPos))
-                {
-                    _spotlightFrameRt.anchoredPosition = localPos;
-                    // Sesuaikan ukuran ke canvas scale
-                    float scaleFactor = _canvasRt.rect.width / screenW;
-                    _spotlightFrameRt.sizeDelta = new Vector2(holeRect.width * scaleFactor, holeRect.height * scaleFactor);
-                }
+                _spotlightFrameRt.pivot = new Vector2(0.5f, 0.5f);
+                SetDimmerNormalizedRect(_spotlightFrameRt, xMin, yMin, xMax, yMax);
             }
         }
 
-        void SetScreenRect(RectTransform rt, float x, float y, float w, float h)
+        static void SetDimmerNormalizedRect(RectTransform rt, float xMin, float yMin, float xMax, float yMax)
         {
-            if (rt == null || _canvasRt == null) return;
+            if (rt == null) return;
 
-            w = Mathf.Max(0f, w);
-            h = Mathf.Max(0f, h);
-
-            float scaleFactor = _canvasRt.rect.width / Mathf.Max(1f, Screen.width);
-            Vector2 localMin;
-            RectTransformUtility.ScreenPointToLocalPointInRectangle(_canvasRt, new Vector2(x, y), null, out localMin);
-
-            rt.anchorMin = new Vector2(0.5f, 0.5f);
-            rt.anchorMax = new Vector2(0.5f, 0.5f);
-            rt.pivot = new Vector2(0f, 0f);
-            rt.anchoredPosition = localMin;
-            rt.sizeDelta = new Vector2(w * scaleFactor, h * scaleFactor);
+            rt.anchorMin = new Vector2(xMin, yMin);
+            rt.anchorMax = new Vector2(xMax, yMax);
+            rt.offsetMin = Vector2.zero;
+            rt.offsetMax = Vector2.zero;
         }
 
         void HandleSpotlightPulse(float dt)
@@ -1124,6 +2016,123 @@ namespace CuriesCrucible.Gameplay
         // Speech Bubble & Instruction Box UI
         // ------------------------------------------------------------------
 
+        void StartAutomaticSpeechBubble()
+        {
+            ClearCutoutSpotlight();
+
+            if (_speechBubbleRoot != null)
+            {
+                _speechBubbleRoot.SetActive(true);
+            }
+
+            if (_speechBubbleCg != null)
+            {
+                _speechBubbleCg.alpha = 1f;
+            }
+
+            if (speechSentences == null || speechSentences.Length == 0)
+            {
+                speechSentences = new string[0];
+            }
+
+            _currentSentenceIndex = 0;
+            _currentCharIndex = 0;
+            _typewriterTimer = 0f;
+            _sentencePauseTimer = 0f;
+            _isSentenceComplete = false;
+            _isFadingOutBubble = false;
+            _bubbleFadeAlpha = 1f;
+
+            if (_speechBubbleBodyText != null)
+            {
+                _speechBubbleBodyText.text = "";
+            }
+
+            UpdateSpeechBubblePosition();
+        }
+
+        void UpdateAutomaticSpeechBubble(float dt)
+        {
+            if (_isFadingOutBubble)
+            {
+                _bubbleFadeAlpha -= dt * 2.5f;
+                if (_speechBubbleCg != null)
+                {
+                    _speechBubbleCg.alpha = Mathf.Clamp01(_bubbleFadeAlpha);
+                }
+
+                if (_bubbleFadeAlpha <= 0f)
+                {
+                    if (_speechBubbleRoot != null)
+                        _speechBubbleRoot.SetActive(false);
+
+                    // Balon dialog selesai, kembalikan kamera ke framing arena & lanjut ke tutorial membunuh zombie
+                    float gameplaySize = defaultCameraSize > 0f ? defaultCameraSize : overviewOrthoSize;
+                    StartCameraTransition(GetArenaCenterWorldPos(), gameplaySize, 1.0f);
+                    if (_skipButtonRoot != null)
+                        _skipButtonRoot.SetActive(true);
+                    ChangeState(PrologueState.Step1_ScoutZombie);
+                }
+                return;
+            }
+
+            if (speechSentences == null || _currentSentenceIndex >= speechSentences.Length)
+            {
+                _isFadingOutBubble = true;
+                return;
+            }
+
+            string currentSentence = speechSentences[_currentSentenceIndex];
+
+            if (!_isSentenceComplete)
+            {
+                _typewriterTimer += dt;
+                const float charInterval = 0.025f; // Kecepatan efek typewriter
+
+                while (_typewriterTimer >= charInterval && _currentCharIndex < currentSentence.Length)
+                {
+                    _typewriterTimer -= charInterval;
+                    _currentCharIndex++;
+                    if (_speechBubbleBodyText != null)
+                    {
+                        _speechBubbleBodyText.text = currentSentence.Substring(0, _currentCharIndex);
+                    }
+                }
+
+                if (_currentCharIndex >= currentSentence.Length)
+                {
+                    _isSentenceComplete = true;
+                    _sentencePauseTimer = 0f;
+                }
+            }
+            else
+            {
+                _sentencePauseTimer += dt;
+                // Jeda baca otomatis: ~2.2 detik per kalimat (tanpa perlu klik tombol)
+                if (_sentencePauseTimer >= 2.2f)
+                {
+                    _currentSentenceIndex++;
+                    if (_currentSentenceIndex < speechSentences.Length)
+                    {
+                        _currentCharIndex = 0;
+                        _isSentenceComplete = false;
+                        _typewriterTimer = 0f;
+                        _sentencePauseTimer = 0f;
+                        if (_speechBubbleBodyText != null)
+                        {
+                            _speechBubbleBodyText.text = "";
+                        }
+                    }
+                    else
+                    {
+                        // Kalimat terakhir selesai, balon dialog fade-out otomatis
+                        _isFadingOutBubble = true;
+                        _bubbleFadeAlpha = 1f;
+                    }
+                }
+            }
+        }
+
         void ShowMarieSpeechBubble(string text, Action onContinue)
         {
             ClearCutoutSpotlight();
@@ -1133,19 +2142,14 @@ namespace CuriesCrucible.Gameplay
                 _speechBubbleRoot.SetActive(true);
             }
 
+            if (_speechBubbleCg != null)
+            {
+                _speechBubbleCg.alpha = 1f;
+            }
+
             if (_speechBubbleBodyText != null)
             {
                 _speechBubbleBodyText.text = SanitizeTutorialText(text);
-                UITextUtil.ApplyProjectFont(_speechBubbleBodyText);
-            }
-
-            if (_speechBubbleContinueButton != null)
-            {
-                _speechBubbleContinueButton.onClick.RemoveAllListeners();
-                _speechBubbleContinueButton.onClick.AddListener(() => {
-                    if (_speechBubbleRoot != null) _speechBubbleRoot.SetActive(false);
-                    onContinue?.Invoke();
-                });
             }
 
             UpdateSpeechBubblePosition();
@@ -1153,29 +2157,64 @@ namespace CuriesCrucible.Gameplay
 
         void SetWizardAlpha(float alpha)
         {
-            if (wizard == null) wizard = GameObject.Find("Wizard");
-            if (wizard == null) return;
+            Transform wt = GetWizardTransform();
+            if (wt == null) return;
 
-            SpriteRenderer[] renderers = wizard.GetComponentsInChildren<SpriteRenderer>(true);
+            float clamped = Mathf.Clamp01(alpha);
+            SpriteRenderer[] renderers = wt.GetComponentsInChildren<SpriteRenderer>(true);
             for (int i = 0; i < renderers.Length; i++)
             {
                 if (renderers[i] != null)
                 {
                     Color c = renderers[i].color;
-                    c.a = alpha;
+                    c.a = clamped;
                     renderers[i].color = c;
                 }
+            }
+
+            CanvasGroup[] canvasGroups = wt.GetComponentsInChildren<CanvasGroup>(true);
+            for (int i = 0; i < canvasGroups.Length; i++)
+            {
+                if (canvasGroups[i] != null)
+                    canvasGroups[i].alpha = clamped;
             }
         }
 
         void SetWizardFacingLeft()
         {
-            if (wizard == null) wizard = GameObject.Find("Wizard");
-            if (wizard == null) return;
+            Transform wt = GetWizardTransform();
+            if (wt == null) return;
 
-            Vector3 s = wizard.transform.localScale;
-            s.x = -Mathf.Abs(s.x);
-            wizard.transform.localScale = s;
+            Vector3 s = wt.localScale;
+            float absX = Mathf.Abs(s.x);
+            if (absX < 0.0001f) absX = 1f;
+            s.x = wizardFaceLeftFlipX ? -absX : absX;
+            wt.localScale = s;
+        }
+
+        void SetWizardWalkAnimation(bool isWalking)
+        {
+            Transform wt = GetWizardTransform();
+            if (wt == null) return;
+
+            Animator anim = wt.GetComponent<Animator>() ?? wt.GetComponentInChildren<Animator>(true);
+            if (anim == null || anim.runtimeAnimatorController == null) return;
+
+            for (int i = 0; i < anim.parameterCount; i++)
+            {
+                AnimatorControllerParameter param = anim.GetParameter(i);
+                if (param.type == AnimatorControllerParameterType.Bool)
+                {
+                    if (param.name == "isRun" || param.name == "isWalking")
+                        anim.SetBool(param.name, isWalking);
+                    else if (!isWalking && (param.name == "isLookUp" || param.name == "isJump"))
+                        anim.SetBool(param.name, false);
+                }
+                else if (param.type == AnimatorControllerParameterType.Float && param.name == "Speed")
+                {
+                    anim.SetFloat(param.name, isWalking ? 1f : 0f);
+                }
+            }
         }
 
         public void HideMariePlaceholder()
@@ -1253,22 +2292,40 @@ namespace CuriesCrucible.Gameplay
 
         void UpdateSpeechBubblePosition()
         {
-            if (_speechBubbleRt == null || mainCamera == null) return;
+            if (_speechBubbleRt == null || _canvasRt == null || mainCamera == null) return;
 
             if (wizard == null) wizard = GameObject.Find("Wizard");
             if (wizard == null) return;
 
             // Pastikan acuan posisi speech bubble hanya memakai objek Wizard (+1.2f world unit dari pusat Wizard)
             Vector3 worldPos = wizard.transform.position + Vector3.up * 1.2f;
+            Camera canvasCam = (_tutorialCanvas != null && _tutorialCanvas.renderMode != RenderMode.ScreenSpaceOverlay)
+                ? (_tutorialCanvas.worldCamera != null ? _tutorialCanvas.worldCamera : mainCamera)
+                : null;
 
             Vector2 localPoint;
-            if (RectTransformUtility.ScreenPointToLocalPointInRectangle(_canvasRt, mainCamera.WorldToScreenPoint(worldPos), null, out localPoint))
+            if (RectTransformUtility.ScreenPointToLocalPointInRectangle(_canvasRt, mainCamera.WorldToScreenPoint(worldPos), canvasCam, out localPoint))
             {
-                // Clamp agar tetap berada di dalam layar
-                float halfW = _speechBubbleRt.sizeDelta.x * 0.5f;
-                float clampedX = Mathf.Clamp(localPoint.x, -_canvasRt.rect.width * 0.5f + halfW + 20f, _canvasRt.rect.width * 0.5f - halfW - 20f);
-                float clampedY = Mathf.Clamp(localPoint.y, -_canvasRt.rect.height * 0.5f + 100f, _canvasRt.rect.height * 0.5f - 100f);
-                _speechBubbleRt.anchoredPosition = new Vector2(clampedX, clampedY);
+                // Clamp dalam koordinat lokal Canvas (relatif terhadap pivot Canvas), lalu kompensasikan
+                // offset anchor Marie_SpeechBubble (mis. anchor (0.5, 0.15)) tanpa mengubah anchor Inspector.
+                Rect canvasRect = _canvasRt.rect;
+                float halfW = _speechBubbleRt.rect.width * 0.5f;
+                float halfH = _speechBubbleRt.rect.height * 0.5f;
+
+                float minX = canvasRect.xMin + halfW + 20f;
+                float maxX = canvasRect.xMax - halfW - 20f;
+                float minY = canvasRect.yMin + halfH + 20f;
+                float maxY = canvasRect.yMax - halfH - 20f;
+
+                float clampedX = (minX <= maxX) ? Mathf.Clamp(localPoint.x, minX, maxX) : canvasRect.center.x;
+                float clampedY = (minY <= maxY) ? Mathf.Clamp(localPoint.y, minY, maxY) : canvasRect.center.y;
+
+                Vector2 anchorCenter = (_speechBubbleRt.anchorMin + _speechBubbleRt.anchorMax) * 0.5f;
+                Vector2 anchorOffset = new Vector2(
+                    (anchorCenter.x - _canvasRt.pivot.x) * canvasRect.width,
+                    (anchorCenter.y - _canvasRt.pivot.y) * canvasRect.height);
+
+                _speechBubbleRt.anchoredPosition = new Vector2(clampedX, clampedY) - anchorOffset;
             }
         }
 
@@ -1279,20 +2336,17 @@ namespace CuriesCrucible.Gameplay
 
             if (_instructionStepBadge != null)
             {
-                _instructionStepBadge.text = $"LANGKAH {stepNum} DARI {totalSteps}";
-                UITextUtil.ApplyProjectFont(_instructionStepBadge);
+                _instructionStepBadge.text = string.Format(stepBadgeFormat, stepNum, totalSteps);
             }
 
             if (_instructionTitleText != null)
             {
                 _instructionTitleText.text = SanitizeTutorialText(title);
-                UITextUtil.ApplyProjectFont(_instructionTitleText);
             }
 
             if (_instructionBodyText != null)
             {
                 _instructionBodyText.text = SanitizeTutorialText(instruction);
-                UITextUtil.ApplyProjectFont(_instructionBodyText);
             }
 
             if (_instructionContinueButton != null)
@@ -1314,19 +2368,42 @@ namespace CuriesCrucible.Gameplay
 
         void HandleGlobalInput()
         {
-            // Tombol Escape -> Lewati Tutorial
-            if (Input.GetKeyDown(KeyCode.Escape))
+            // Jangan izinkan shortcut Skip saat Craft_panel sedang terbuka (hindari bentrok dengan penutupan panel).
+            bool craftOpen = uiBridge != null && uiBridge.craftPanel != null && uiBridge.craftPanel.activeInHierarchy;
+
+            if (CurrentState != PrologueState.Intro1_FadeOutScreen && !craftOpen)
             {
-                SkipTutorial();
-                return;
+#if UNITY_WEBGL
+                // Di WebGL Fullscreen, Escape dipakai browser untuk keluar Fullscreen.
+                // Gunakan tombol Skip_Button di UI atau shortcut Backspace agar tidak bentrok.
+                bool skipPressed = Input.GetKeyDown(KeyCode.Backspace);
+#else
+                bool skipPressed = Input.GetKeyDown(KeyCode.Escape) || Input.GetKeyDown(KeyCode.Backspace);
+#endif
+                if (skipPressed)
+                {
+                    SkipTutorial();
+                    return;
+                }
             }
 
-            // Tombol Space -> Lanjut jika tombol continue aktif
+            // Tombol Space -> Percepat typewriter dialog atau lanjutkan instruksi tur
             if (Input.GetKeyDown(KeyCode.Space))
             {
-                if (_speechBubbleRoot != null && _speechBubbleRoot.activeSelf && _speechBubbleContinueButton != null)
+                if (CurrentState == PrologueState.Intro8_WizardFocusAndSpeech && _introSpeechStarted && !_isFadingOutBubble)
                 {
-                    _speechBubbleContinueButton.onClick.Invoke();
+                    if (!_isSentenceComplete && speechSentences != null && _currentSentenceIndex < speechSentences.Length)
+                    {
+                        _currentCharIndex = speechSentences[_currentSentenceIndex].Length;
+                        if (_speechBubbleBodyText != null)
+                            _speechBubbleBodyText.text = speechSentences[_currentSentenceIndex];
+                        _isSentenceComplete = true;
+                        _sentencePauseTimer = 0f;
+                    }
+                    else if (_isSentenceComplete)
+                    {
+                        _sentencePauseTimer = 999f;
+                    }
                 }
                 else if (_instructionBoxRoot != null && _instructionBoxRoot.activeSelf && _instructionContinueButton != null && _instructionContinueButton.gameObject.activeSelf)
                 {
@@ -1338,21 +2415,46 @@ namespace CuriesCrucible.Gameplay
         public void SkipTutorial()
         {
             Debug.Log("[PrologueTutorial] Pemain memilih melewati tutorial (Skip).");
+            if (alchemy != null)
+            {
+                alchemy.ClearAllPotions();
+            }
+
+            // Kembalikan Wizard ke posisi & skala awal saat di-skip di tengah cutscene
+            Transform wt = GetWizardTransform();
+            if (wt != null && _hasWizardInitialState)
+            {
+                wt.position = _wizardInitialPos;
+                wt.localScale = _wizardInitialScale;
+                var wc = wt.GetComponent<WizardController>();
+                if (wc != null)
+                    wc.ResetToCenter();
+            }
+
             FinishPrologueTutorial();
         }
 
         void FinishPrologueTutorial()
         {
+            Time.timeScale = 1f;
+            _isCamMoving = false;
+            _introSpeechStarted = false;
             ChangeState(PrologueState.Completed);
 
             ClearCutoutSpotlight();
 
+            if (_screenFadeOverlay != null)
+            {
+                _screenFadeOverlay.color = new Color(0f, 0f, 0f, 0f);
+                _screenFadeOverlay.raycastTarget = false;
+                _screenFadeOverlay.gameObject.SetActive(false);
+            }
             if (_speechBubbleRoot != null) _speechBubbleRoot.SetActive(false);
             if (_instructionBoxRoot != null) _instructionBoxRoot.SetActive(false);
             if (_skipButtonRoot != null) _skipButtonRoot.SetActive(false);
             if (_tutorialCanvas != null) _tutorialCanvas.gameObject.SetActive(false);
 
-            // Pastikan seluruh HUD aktif
+            // Pastikan seluruh HUD & tombol pause aktif kembali
             if (uiBridge != null)
             {
                 if (uiBridge.bottomPanel != null) uiBridge.bottomPanel.SetActive(true);
@@ -1361,20 +2463,31 @@ namespace CuriesCrucible.Gameplay
                 uiBridge.CloseCraftPanel();
                 uiBridge.CloseRecipeDrawer();
             }
+            ResolvePauseButtonObject();
+            if (pauseButtonObject != null)
+                pauseButtonObject.SetActive(true);
+
+            // Pastikan Health Bar menara tetap aktif dan sinkron 20/20 selama gameplay berlangsung
+            ResolveTowerHealthBarReferences();
+            if (towerHealthBarCanvasObject != null)
+                towerHealthBarCanvasObject.SetActive(true);
+            if (TowerHealthManager.Instance != null)
+                TowerHealthManager.Instance.SyncHealthBarUI();
 
             if (harvestPipes != null)
             {
+                harvestPipes.productionEnabled = true;
                 harvestPipes.gameObject.SetActive(true);
             }
 
-            // Berikan 1x ramuan Gel Sabun Beku jika slot 1 masih 0 agar pemain langsung punya amunisi
-            if (alchemy != null && alchemy.potionStock != null && alchemy.potionStock[0] == 0)
+            // Berikan 1x ramuan Gel Sabun Beku jika seluruh slot masih kosong agar pemain langsung punya amunisi
+            if (alchemy != null && alchemy.PotionCount == 0)
             {
-                alchemy.potionStock[0] = 1;
-                alchemy.selectedSlotIndex = 0;
+                alchemy.AddPotion(PotionType.GelSabunBeku, 1, true);
             }
 
-            // Pastikan Wizard tampak penuh dan placeholder Marie tetap tersembunyi
+            // Pastikan Wizard tampak penuh, animasi idle, dan placeholder Marie tetap tersembunyi
+            SetWizardWalkAnimation(false);
             SetWizardAlpha(1f);
             HideMariePlaceholder();
 
@@ -1382,12 +2495,21 @@ namespace CuriesCrucible.Gameplay
             {
                 float safeDefaultSize = ClampCameraZoom(defaultCameraSize);
                 mainCamera.orthographicSize = safeDefaultSize;
-                mainCamera.transform.position = ClampCameraPositionToBounds(new Vector3(0f, 0f, FixedCameraZ), safeDefaultSize);
+                mainCamera.transform.position = ClampCameraPositionToBounds(GetArenaCenterWorldPos(), safeDefaultSize);
             }
 
             if (cameraRig != null)
             {
                 cameraRig.enabled = true;
+            }
+
+            Transform wizT = GetWizardTransform();
+            if (wizT != null)
+            {
+                var wc = wizT.GetComponent<WizardController>();
+                if (wc == null) wc = wizT.gameObject.AddComponent<WizardController>();
+                wc.enabled = true;
+                wc.enableInput = true;
             }
 
             // Aktifkan kembali lemparan ramuan
@@ -1396,15 +2518,13 @@ namespace CuriesCrucible.Gameplay
                 throwTargeting.enabled = true;
             }
 
-            // Hidupkan kembali zombie asam tutorial dan lanjutkan wave
+            // Hapus zombie asam tutorial agar tidak tertinggal saat tutorial di-skip atau selesai
             if (_spawnedScoutZombie != null)
             {
-                _spawnedScoutZombie.gameObject.SetActive(true);
-                if (_zombiePathFollower != null)
-                {
-                    _zombiePathFollower.moveSpeed = 0.15f; // gerak normal
-                }
+                Destroy(_spawnedScoutZombie.gameObject);
             }
+            _spawnedScoutZombie = null;
+            _zombiePathFollower = null;
 
             // Jalankan WaveManager
             if (waveManager != null)
@@ -1426,111 +2546,165 @@ namespace CuriesCrucible.Gameplay
         }
 
         // ------------------------------------------------------------------
-        // Pembuatan UI Tutorial Dinamis (Cinzel SDF + Steampunk)
+        // Wiring UI Tutorial Manual (Scene Hierarchy)
         // ------------------------------------------------------------------
 
-        void EnsureTutorialUI()
+        public void ResolveUIReferences()
         {
-            if (_tutorialCanvas != null) return;
-
-            // Buat Canvas UI Overlay Mandiri
-            GameObject canvasGo = new GameObject("Prologue_Tutorial_Canvas", typeof(Canvas), typeof(CanvasScaler), typeof(GraphicRaycaster));
-            canvasGo.layer = 5;
-
-            _tutorialCanvas = canvasGo.GetComponent<Canvas>();
-            _tutorialCanvas.renderMode = RenderMode.ScreenSpaceOverlay;
-            _tutorialCanvas.sortingOrder = 280; // Di atas game UI
-
-            CanvasScaler scaler = canvasGo.GetComponent<CanvasScaler>();
-            scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
-            scaler.referenceResolution = new Vector2(1920f, 1080f);
-            scaler.matchWidthOrHeight = 0.5f;
-
-            _canvasRt = canvasGo.GetComponent<RectTransform>();
-
-            // --- 4 Panel Cutout Dimmer ---
-            _dimmerTop = CreateDimmerPanel("Dimmer_Top", _canvasRt);
-            _dimmerBottom = CreateDimmerPanel("Dimmer_Bottom", _canvasRt);
-            _dimmerLeft = CreateDimmerPanel("Dimmer_Left", _canvasRt);
-            _dimmerRight = CreateDimmerPanel("Dimmer_Right", _canvasRt);
-            _dimmerFull = CreateDimmerPanel("Dimmer_Full", _canvasRt);
-            _dimmerFull.anchorMin = Vector2.zero;
-            _dimmerFull.anchorMax = Vector2.one;
-            _dimmerFull.offsetMin = Vector2.zero;
-            _dimmerFull.offsetMax = Vector2.zero;
-            _dimmerFull.gameObject.SetActive(false);
-
-            // --- Frame Spotlight Emas (Hollow: 4 Border Garis Tepi Tipis Berlubang) ---
-            GameObject frameGo = new GameObject("Spotlight_Frame", typeof(RectTransform));
-            frameGo.layer = 5;
-            frameGo.transform.SetParent(_canvasRt, false);
-            _spotlightFrameRt = frameGo.GetComponent<RectTransform>();
-            _spotlightFrameRt.pivot = new Vector2(0.5f, 0.5f);
-
-            _spotlightBorders = new Image[4];
-            string[] borderNames = { "Border_Top", "Border_Bottom", "Border_Left", "Border_Right" };
-            Color goldBorderCol = new Color(1f, 0.835f, 0.31f, 1f); // #FFD54F
-            const float BorderThickness = 4.5f;
-
-            for (int i = 0; i < 4; i++)
+            if (tutorialCanvas == null)
             {
-                GameObject bGo = new GameObject(borderNames[i], typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
-                bGo.layer = 5;
-                bGo.transform.SetParent(_spotlightFrameRt, false);
-
-                Image bImg = bGo.GetComponent<Image>();
-                bImg.color = goldBorderCol;
-                bImg.raycastTarget = false; // 100% tembus klik/drag
-
-                RectTransform bRt = bGo.GetComponent<RectTransform>();
-                if (i == 0) // Top
+                tutorialCanvas = GetComponentInChildren<Canvas>(true);
+                if (tutorialCanvas == null)
                 {
-                    bRt.anchorMin = new Vector2(0f, 1f);
-                    bRt.anchorMax = new Vector2(1f, 1f);
-                    bRt.pivot = new Vector2(0.5f, 1f);
-                    bRt.sizeDelta = new Vector2(0f, BorderThickness);
-                    bRt.anchoredPosition = Vector2.zero;
+                    GameObject cGo = GameObject.Find("Prologue_Tutorial_Canvas");
+                    if (cGo != null) tutorialCanvas = cGo.GetComponent<Canvas>();
                 }
-                else if (i == 1) // Bottom
-                {
-                    bRt.anchorMin = new Vector2(0f, 0f);
-                    bRt.anchorMax = new Vector2(1f, 0f);
-                    bRt.pivot = new Vector2(0.5f, 0f);
-                    bRt.sizeDelta = new Vector2(0f, BorderThickness);
-                    bRt.anchoredPosition = Vector2.zero;
-                }
-                else if (i == 2) // Left
-                {
-                    bRt.anchorMin = new Vector2(0f, 0f);
-                    bRt.anchorMax = new Vector2(0f, 1f);
-                    bRt.pivot = new Vector2(0f, 0.5f);
-                    bRt.sizeDelta = new Vector2(BorderThickness, 0f);
-                    bRt.anchoredPosition = Vector2.zero;
-                }
-                else if (i == 3) // Right
-                {
-                    bRt.anchorMin = new Vector2(1f, 0f);
-                    bRt.anchorMax = new Vector2(1f, 1f);
-                    bRt.pivot = new Vector2(1f, 0.5f);
-                    bRt.sizeDelta = new Vector2(BorderThickness, 0f);
-                    bRt.anchoredPosition = Vector2.zero;
-                }
-
-                _spotlightBorders[i] = bImg;
             }
 
-            frameGo.SetActive(false);
+            if (tutorialCanvas == null) return;
+            Transform cTrans = tutorialCanvas.transform;
 
-            // --- Speech Bubble Marie Curie ---
-            BuildSpeechBubbleUI();
+            if (dimmerTop == null) dimmerTop = cTrans.Find("Dimmer_Top") as RectTransform;
+            if (dimmerBottom == null) dimmerBottom = cTrans.Find("Dimmer_Bottom") as RectTransform;
+            if (dimmerLeft == null) dimmerLeft = cTrans.Find("Dimmer_Left") as RectTransform;
+            if (dimmerRight == null) dimmerRight = cTrans.Find("Dimmer_Right") as RectTransform;
+            if (dimmerFull == null) dimmerFull = cTrans.Find("Dimmer_Full") as RectTransform;
+            if (spotlightFrame == null) spotlightFrame = cTrans.Find("Spotlight_Frame") as RectTransform;
+            if (spotlightFrame != null && (spotlightBorders == null || spotlightBorders.Length == 0))
+            {
+                spotlightBorders = spotlightFrame.GetComponentsInChildren<Image>(true);
+            }
+            if (screenFadeOverlay == null)
+            {
+                Transform fadeT = cTrans.Find("Screen_Fade_Overlay");
+                if (fadeT != null) screenFadeOverlay = fadeT.GetComponent<Image>();
+            }
 
-            // --- Instruction Box ---
-            BuildInstructionBoxUI();
+            if (speechBubbleRoot == null)
+            {
+                Transform sbT = cTrans.Find("Marie_SpeechBubble");
+                if (sbT != null) speechBubbleRoot = sbT.gameObject;
+            }
+            if (speechBubbleRoot != null)
+            {
+                if (speechBubbleCanvasGroup == null) speechBubbleCanvasGroup = speechBubbleRoot.GetComponent<CanvasGroup>();
+                if (speechBubbleTitleText == null)
+                {
+                    Transform t = speechBubbleRoot.transform.Find("Title");
+                    if (t != null) speechBubbleTitleText = t.GetComponent<TextMeshProUGUI>();
+                }
+                if (speechBubbleBodyText == null)
+                {
+                    Transform b = speechBubbleRoot.transform.Find("Body");
+                    if (b != null) speechBubbleBodyText = b.GetComponent<TextMeshProUGUI>();
+                }
+            }
 
-            // --- Skip Button ---
-            BuildSkipButtonUI();
+            if (instructionBoxRoot == null)
+            {
+                Transform ibT = cTrans.Find("Instruction_Box");
+                if (ibT != null) instructionBoxRoot = ibT.gameObject;
+            }
+            if (instructionBoxRoot != null)
+            {
+                if (instructionStepBadge == null)
+                {
+                    Transform t = instructionBoxRoot.transform.Find("Badge");
+                    if (t != null) instructionStepBadge = t.GetComponent<TextMeshProUGUI>();
+                }
+                if (instructionTitleText == null)
+                {
+                    Transform t = instructionBoxRoot.transform.Find("Title");
+                    if (t != null) instructionTitleText = t.GetComponent<TextMeshProUGUI>();
+                }
+                if (instructionBodyText == null)
+                {
+                    Transform t = instructionBoxRoot.transform.Find("Body");
+                    if (t != null) instructionBodyText = t.GetComponent<TextMeshProUGUI>();
+                }
+                if (instructionContinueButton == null)
+                {
+                    Transform t = instructionBoxRoot.transform.Find("Continue_Button");
+                    if (t != null) instructionContinueButton = t.GetComponent<Button>();
+                }
+                if (instructionContinueButton != null && instructionContinueLabel == null)
+                {
+                    instructionContinueLabel = instructionContinueButton.GetComponentInChildren<TextMeshProUGUI>(true);
+                }
+            }
 
-            // Dengarkan event panen
+            if (skipButtonRoot == null)
+            {
+                Transform sbT = cTrans.Find("Skip_Button");
+                if (sbT != null) skipButtonRoot = sbT.gameObject;
+            }
+            if (skipButtonRoot != null && skipButton == null)
+            {
+                skipButton = skipButtonRoot.GetComponent<Button>();
+            }
+        }
+
+        void BindTutorialUI()
+        {
+            ResolveUIReferences();
+
+            _tutorialCanvas = tutorialCanvas;
+            if (_tutorialCanvas != null)
+                _canvasRt = _tutorialCanvas.GetComponent<RectTransform>();
+            else if (transform is RectTransform rt)
+                _canvasRt = rt;
+
+            _dimmerTop = dimmerTop;
+            _dimmerBottom = dimmerBottom;
+            _dimmerLeft = dimmerLeft;
+            _dimmerRight = dimmerRight;
+            _dimmerFull = dimmerFull;
+            _spotlightFrameRt = spotlightFrame;
+            _spotlightBorders = spotlightBorders;
+            _screenFadeOverlay = screenFadeOverlay;
+
+            _speechBubbleRoot = speechBubbleRoot;
+            _speechBubbleRt = speechBubbleRoot != null ? speechBubbleRoot.GetComponent<RectTransform>() : null;
+            _speechBubbleCg = speechBubbleCanvasGroup != null ? speechBubbleCanvasGroup : (speechBubbleRoot != null ? speechBubbleRoot.GetComponent<CanvasGroup>() : null);
+            _speechBubbleTitleText = speechBubbleTitleText;
+            _speechBubbleBodyText = speechBubbleBodyText;
+
+            _instructionBoxRoot = instructionBoxRoot;
+            _instructionBoxRt = instructionBoxRoot != null ? instructionBoxRoot.GetComponent<RectTransform>() : null;
+            _instructionStepBadge = instructionStepBadge;
+            _instructionTitleText = instructionTitleText;
+            _instructionBodyText = instructionBodyText;
+            _instructionContinueButton = instructionContinueButton;
+            _instructionContinueLabel = instructionContinueLabel;
+
+            _skipButtonRoot = skipButtonRoot;
+            _skipButton = skipButton;
+
+            if (_skipButton != null)
+            {
+                _skipButton.onClick.RemoveAllListeners();
+                _skipButton.onClick.AddListener(SkipTutorial);
+            }
+
+            if (_instructionContinueLabel != null)
+            {
+                _instructionContinueLabel.text = continueLabelText;
+            }
+
+            if (_speechBubbleTitleText != null && !string.IsNullOrEmpty(speechBubbleTitle))
+            {
+                _speechBubbleTitleText.text = SanitizeTutorialText(speechBubbleTitle);
+            }
+
+            // Atur visibilitas awal tanpa menimpa styling/layout yang diatur di Edit Mode
+            if (_speechBubbleRoot != null) _speechBubbleRoot.SetActive(false);
+            if (_instructionBoxRoot != null) _instructionBoxRoot.SetActive(false);
+            if (_skipButtonRoot != null) _skipButtonRoot.SetActive(false);
+            if (_dimmerFull != null) _dimmerFull.gameObject.SetActive(false);
+            if (_spotlightFrameRt != null) _spotlightFrameRt.gameObject.SetActive(false);
+            if (_screenFadeOverlay != null) _screenFadeOverlay.gameObject.SetActive(false);
+
+            TowerPipeHarvester.OnIngredientHarvested -= HandleIngredientHarvested;
             TowerPipeHarvester.OnIngredientHarvested += HandleIngredientHarvested;
         }
 
@@ -1542,224 +2716,16 @@ namespace CuriesCrucible.Gameplay
 
         void HandleIngredientHarvested(IngredientType type)
         {
-            if (type == IngredientType.BahanBasa_Biru || type == IngredientType.BahanPendingin_Cyan)
-            {
-                _harvestedBaseOrCoolant = true;
-            }
+            // Panen via klik bubble ditangani langsung oleh TowerPipeHarvester.
+            // Tahap akhir tutorial (Step8) memantau ActiveBubbleCount() untuk mendeteksi
+            // semua bubble sudah dipanen. Handler ini disediakan untuk listener eksternal.
         }
 
-        RectTransform CreateDimmerPanel(string name, Transform parent)
+#if UNITY_EDITOR
+        void OnValidate()
         {
-            GameObject go = new GameObject(name, typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
-            go.layer = 5;
-            go.transform.SetParent(parent, false);
-
-            Image img = go.GetComponent<Image>();
-            Color c = dimmerColor;
-            c.a = 0f; // Nonaktif / transparan penuh di awal
-            img.color = c;
-            img.raycastTarget = true; // Blokir klik di area gelap saat spotlight aktif
-
-            go.SetActive(false);
-            return go.GetComponent<RectTransform>();
+            ResolveUIReferences();
         }
-
-        void BuildSpeechBubbleUI()
-        {
-            GameObject bubbleGo = new GameObject("Marie_SpeechBubble", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image), typeof(Outline));
-            bubbleGo.layer = 5;
-            bubbleGo.transform.SetParent(_canvasRt, false);
-
-            _speechBubbleRoot = bubbleGo;
-            _speechBubbleRt = bubbleGo.GetComponent<RectTransform>();
-            _speechBubbleRt.sizeDelta = new Vector2(460f, 210f);
-            _speechBubbleRt.pivot = new Vector2(0.5f, 0f);
-
-            Image bubbleBg = bubbleGo.GetComponent<Image>();
-            bubbleBg.color = darkPanelColor;
-
-            Outline bubbleOutline = bubbleGo.GetComponent<Outline>();
-            bubbleOutline.effectColor = goldAccentColor;
-            bubbleOutline.effectDistance = new Vector2(2.5f, -2.5f);
-
-            // Title
-            _speechBubbleTitleText = UITextUtil.CreateText(bubbleGo.transform, "Title", 14f);
-            RectTransform titleRt = _speechBubbleTitleText.rectTransform;
-            titleRt.anchorMin = new Vector2(0f, 1f);
-            titleRt.anchorMax = new Vector2(1f, 1f);
-            titleRt.pivot = new Vector2(0f, 1f);
-            titleRt.anchoredPosition = new Vector2(16f, -12f);
-            titleRt.sizeDelta = new Vector2(428f, 24f);
-            _speechBubbleTitleText.text = "MARIE CURIE  -  PENELITI UTAMA";
-            _speechBubbleTitleText.color = goldAccentColor;
-            _speechBubbleTitleText.fontStyle = FontStyles.Bold;
-
-            // Body
-            _speechBubbleBodyText = UITextUtil.CreateText(bubbleGo.transform, "Body", 13.5f);
-            RectTransform bodyRt = _speechBubbleBodyText.rectTransform;
-            bodyRt.anchorMin = new Vector2(0f, 0f);
-            bodyRt.anchorMax = new Vector2(1f, 1f);
-            bodyRt.offsetMin = new Vector2(16f, 48f);
-            bodyRt.offsetMax = new Vector2(-16f, -38f);
-            _speechBubbleBodyText.color = new Color(0.95f, 0.95f, 0.98f, 1f);
-            _speechBubbleBodyText.lineSpacing = 12f;
-
-            // Button Lanjut
-            GameObject btnGo = new GameObject("Continue_Button", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image), typeof(Button), typeof(Outline));
-            btnGo.layer = 5;
-            btnGo.transform.SetParent(bubbleGo.transform, false);
-
-            RectTransform btnRt = btnGo.GetComponent<RectTransform>();
-            btnRt.anchorMin = new Vector2(1f, 0f);
-            btnRt.anchorMax = new Vector2(1f, 0f);
-            btnRt.pivot = new Vector2(1f, 0f);
-            btnRt.anchoredPosition = new Vector2(-16f, 12f);
-            btnRt.sizeDelta = new Vector2(170f, 34f);
-
-            Image btnImg = btnGo.GetComponent<Image>();
-            btnImg.color = new Color(0.18f, 0.45f, 0.22f, 0.95f);
-
-            Outline btnOutline = btnGo.GetComponent<Outline>();
-            btnOutline.effectColor = new Color(0f, 0f, 0f, 0.85f);
-            btnOutline.effectDistance = new Vector2(1.5f, -1.5f);
-
-            _speechBubbleContinueButton = btnGo.GetComponent<Button>();
-            _speechBubbleContinueButton.targetGraphic = btnImg;
-
-            TextMeshProUGUI btnTxt = UITextUtil.CreateText(btnGo.transform, "Label", 13f);
-            RectTransform txtRt = btnTxt.rectTransform;
-            txtRt.anchorMin = Vector2.zero;
-            txtRt.anchorMax = Vector2.one;
-            txtRt.offsetMin = Vector2.zero;
-            txtRt.offsetMax = Vector2.zero;
-            btnTxt.alignment = TextAlignmentOptions.Center;
-            btnTxt.text = "LANJUT  [SPACE]";
-            btnTxt.color = Color.white;
-            btnTxt.fontStyle = FontStyles.Bold;
-
-            bubbleGo.SetActive(false);
-        }
-
-        void BuildInstructionBoxUI()
-        {
-            GameObject boxGo = new GameObject("Instruction_Box", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image), typeof(Outline));
-            boxGo.layer = 5;
-            boxGo.transform.SetParent(_canvasRt, false);
-
-            _instructionBoxRoot = boxGo;
-            _instructionBoxRt = boxGo.GetComponent<RectTransform>();
-            _instructionBoxRt.anchorMin = new Vector2(0.5f, 1f);
-            _instructionBoxRt.anchorMax = new Vector2(0.5f, 1f);
-            _instructionBoxRt.pivot = new Vector2(0.5f, 1f);
-            _instructionBoxRt.anchoredPosition = new Vector2(0f, -24f);
-            _instructionBoxRt.sizeDelta = new Vector2(580f, 140f);
-
-            Image boxBg = boxGo.GetComponent<Image>();
-            boxBg.color = darkPanelColor;
-
-            Outline boxOutline = boxGo.GetComponent<Outline>();
-            boxOutline.effectColor = goldAccentColor;
-            boxOutline.effectDistance = new Vector2(2.5f, -2.5f);
-
-            // Step Badge
-            _instructionStepBadge = UITextUtil.CreateText(boxGo.transform, "Badge", 12f);
-            RectTransform badgeRt = _instructionStepBadge.rectTransform;
-            badgeRt.anchorMin = new Vector2(0f, 1f);
-            badgeRt.anchorMax = new Vector2(1f, 1f);
-            badgeRt.pivot = new Vector2(0f, 1f);
-            badgeRt.anchoredPosition = new Vector2(18f, -10f);
-            badgeRt.sizeDelta = new Vector2(540f, 18f);
-            _instructionStepBadge.text = "LANGKAH 1 DARI 6";
-            _instructionStepBadge.color = goldAccentColor;
-            _instructionStepBadge.fontStyle = FontStyles.Bold;
-
-            // Title
-            _instructionTitleText = UITextUtil.CreateText(boxGo.transform, "Title", 17f);
-            RectTransform titleRt = _instructionTitleText.rectTransform;
-            titleRt.anchorMin = new Vector2(0f, 1f);
-            titleRt.anchorMax = new Vector2(1f, 1f);
-            titleRt.pivot = new Vector2(0f, 1f);
-            titleRt.anchoredPosition = new Vector2(18f, -28f);
-            titleRt.sizeDelta = new Vector2(540f, 26f);
-            _instructionTitleText.color = Color.white;
-            _instructionTitleText.fontStyle = FontStyles.Bold;
-
-            // Body
-            _instructionBodyText = UITextUtil.CreateText(boxGo.transform, "Body", 13.5f);
-            RectTransform bodyRt = _instructionBodyText.rectTransform;
-            bodyRt.anchorMin = new Vector2(0f, 0f);
-            bodyRt.anchorMax = new Vector2(1f, 1f);
-            bodyRt.offsetMin = new Vector2(18f, 38f);
-            bodyRt.offsetMax = new Vector2(-18f, -54f);
-            _instructionBodyText.color = new Color(0.90f, 0.92f, 0.96f, 1f);
-
-            // Continue Button (Opsional untuk step tour)
-            GameObject btnGo = new GameObject("Continue_Button", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image), typeof(Button), typeof(Outline));
-            btnGo.layer = 5;
-            btnGo.transform.SetParent(boxGo.transform, false);
-
-            RectTransform btnRt = btnGo.GetComponent<RectTransform>();
-            btnRt.anchorMin = new Vector2(1f, 0f);
-            btnRt.anchorMax = new Vector2(1f, 0f);
-            btnRt.pivot = new Vector2(1f, 0f);
-            btnRt.anchoredPosition = new Vector2(-16f, 10f);
-            btnRt.sizeDelta = new Vector2(150f, 30f);
-
-            Image btnImg = btnGo.GetComponent<Image>();
-            btnImg.color = new Color(0.20f, 0.50f, 0.25f, 0.95f);
-
-            _instructionContinueButton = btnGo.GetComponent<Button>();
-            _instructionContinueButton.targetGraphic = btnImg;
-
-            _instructionContinueLabel = UITextUtil.CreateText(btnGo.transform, "Label", 12.5f);
-            RectTransform txtRt = _instructionContinueLabel.rectTransform;
-            txtRt.anchorMin = Vector2.zero;
-            txtRt.anchorMax = Vector2.one;
-            txtRt.offsetMin = Vector2.zero;
-            txtRt.offsetMax = Vector2.zero;
-            _instructionContinueLabel.alignment = TextAlignmentOptions.Center;
-            _instructionContinueLabel.text = "LANJUT  [SPACE]";
-            _instructionContinueLabel.color = Color.white;
-            _instructionContinueLabel.fontStyle = FontStyles.Bold;
-
-            boxGo.SetActive(false);
-        }
-
-        void BuildSkipButtonUI()
-        {
-            GameObject skipGo = new GameObject("Skip_Button", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image), typeof(Button), typeof(Outline));
-            skipGo.layer = 5;
-            skipGo.transform.SetParent(_canvasRt, false);
-
-            _skipButtonRoot = skipGo;
-            RectTransform skipRt = skipGo.GetComponent<RectTransform>();
-            skipRt.anchorMin = new Vector2(1f, 1f);
-            skipRt.anchorMax = new Vector2(1f, 1f);
-            skipRt.pivot = new Vector2(1f, 1f);
-            skipRt.anchoredPosition = new Vector2(-20f, -20f);
-            skipRt.sizeDelta = new Vector2(210f, 36f);
-
-            Image skipImg = skipGo.GetComponent<Image>();
-            skipImg.color = new Color(0.12f, 0.14f, 0.18f, 0.85f);
-
-            Outline skipOutline = skipGo.GetComponent<Outline>();
-            skipOutline.effectColor = new Color(goldAccentColor.r, goldAccentColor.g, goldAccentColor.b, 0.65f);
-            skipOutline.effectDistance = new Vector2(1.5f, -1.5f);
-
-            _skipButton = skipGo.GetComponent<Button>();
-            _skipButton.targetGraphic = skipImg;
-            _skipButton.onClick.AddListener(SkipTutorial);
-
-            TextMeshProUGUI skipTxt = UITextUtil.CreateText(skipGo.transform, "Label", 12f);
-            RectTransform txtRt = skipTxt.rectTransform;
-            txtRt.anchorMin = Vector2.zero;
-            txtRt.anchorMax = Vector2.one;
-            txtRt.offsetMin = Vector2.zero;
-            txtRt.offsetMax = Vector2.zero;
-            skipTxt.alignment = TextAlignmentOptions.Center;
-            skipTxt.text = "LEWATI TUTORIAL  [ESC]";
-            skipTxt.color = new Color(1f, 0.92f, 0.70f, 0.95f);
-            skipTxt.fontStyle = FontStyles.Bold;
-        }
+#endif
     }
 }

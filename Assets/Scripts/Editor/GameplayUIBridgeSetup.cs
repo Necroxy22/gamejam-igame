@@ -51,8 +51,8 @@ namespace CuriesCrucible.EditorTools
             bridge.tower = Object.FindObjectOfType<TowerHealthManager>();
             bridge.waves = Object.FindObjectOfType<WaveManager>();
 
-            // 4) Auto-wire.
-            bridge.AutoWire();
+            // 4) Bind hotbar interactions.
+            bridge.BindHotbarInteractions();
 
             // 5) Panel modal & Craft_panel nonaktif saat mulai.
             if (bridge.craftPanel != null) bridge.craftPanel.SetActive(false);

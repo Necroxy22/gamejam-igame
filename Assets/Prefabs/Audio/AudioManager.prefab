@@ -1,0 +1,71 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!1 &6809190894083262975
+GameObject:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  serializedVersion: 6
+  m_Component:
+  - component: {fileID: 6187554868214159066}
+  - component: {fileID: 4225829039981553669}
+  m_Layer: 0
+  m_Name: AudioManager
+  m_TagString: Untagged
+  m_Icon: {fileID: 0}
+  m_NavMeshLayer: 0
+  m_StaticEditorFlags: 0
+  m_IsActive: 1
+--- !u!4 &6187554868214159066
+Transform:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 6809190894083262975}
+  serializedVersion: 2
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: 489.4345, y: 303.90326, z: -6.5099826}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_ConstrainProportionsScale: 0
+  m_Children: []
+  m_Father: {fileID: 0}
+  m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
+--- !u!114 &4225829039981553669
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 6809190894083262975}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 14969a4923455e7468c67c5629ee2f89, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: 
+  bgmSource: {fileID: 0}
+  bgmSourceB: {fileID: 0}
+  sfxSource: {fileID: 0}
+  bgmVolume: 1
+  sfxVolume: 1
+  crossfadeDuration: 0.75
+  menuMusic: {fileID: 8300000, guid: 92ca3c243c894154c863a6572ea17fb9, type: 3}
+  wave1Music: {fileID: 8300000, guid: c1c47164d6632b647ab24178942dced0, type: 3}
+  wave2Music: {fileID: 8300000, guid: aa941d73faf30da4a9a14725952670a3, type: 3}
+  wave3And4Music: {fileID: 8300000, guid: f5a8336cba0cd0749a086502c364e500, type: 3}
+  wave5Music: {fileID: 8300000, guid: 58c04102e5ef80e44b25a85a22a267e8, type: 3}
+  interludeMusic: {fileID: 8300000, guid: 5fce5a7a3c9f4534e99604934dfe4f45, type: 3}
+  endingMusic: {fileID: 8300000, guid: 253cc7312b245284f85d08f4a7e10b17, type: 3}
+  continueMusic: {fileID: 8300000, guid: e5caa7e1f18cde144aaebf3ebb2aed06, type: 3}
+  throwClips:
+  - {fileID: 8300000, guid: c55932825fb8350469bcc21c562d983e, type: 3}
+  glassBreakClips:
+  - {fileID: 8300000, guid: 0303e5e8a75dc0a4d98a4d69fbbf6556, type: 3}
+  buttonClickClip: {fileID: 0}
+  sfxCameraZoom: {fileID: 0}
+  sfxButtonClick: {fileID: 0}
+  sfxPlaceIngredient: {fileID: 0}
+  sfxTakeIngredient: {fileID: 0}
+  sfxTakeResult: {fileID: 0}
+  cameraZoomSfxCooldown: 0.15

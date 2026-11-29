@@ -133,7 +133,7 @@ Transform:
   m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
   m_LocalPosition: {x: 0, y: 0, z: 0}
   m_LocalScale: {x: 1, y: 1, z: 1}
-  m_ConstrainProportionsScale: 0
+  m_ConstrainProportionsScale: 1
   m_Children:
   - {fileID: 46342880252998541}
   m_Father: {fileID: 0}
@@ -178,7 +178,7 @@ SpriteRenderer:
   m_LightmapParameters: {fileID: 0}
   m_SortingLayerID: 0
   m_SortingLayer: 0
-  m_SortingOrder: 0
+  m_SortingOrder: 404
   m_Sprite: {fileID: -1830825045, guid: a63c23baef5dde44f9325a7a2eda82e7, type: 3}
   m_Color: {r: 0.78113204, g: 0, b: 0, a: 1}
   m_FlipX: 0
@@ -189,7 +189,7 @@ SpriteRenderer:
   m_SpriteTileMode: 0
   m_WasSpriteAssigned: 1
   m_MaskInteraction: 0
-  m_SpriteSortPoint: 0
+  m_SpriteSortPoint: 1
 --- !u!114 &1314174645512503286
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -210,10 +210,10 @@ MonoBehaviour:
   adjustSpeedByPerspective: 1
   fixedZ: 0
   perspectiveBottomY: -4
-  perspectiveTopY: 1.5
+  perspectiveTopY: -1.35
   nearScale: 1.15
-  farScale: 0.65
-  baseScale: 1.6
+  farScale: 0.55
+  baseScale: 1
   mutationScale: 1
   sortingOrderBias: 0
   autoFlip: 1
@@ -253,8 +253,8 @@ CapsuleCollider2D:
   m_IsTrigger: 1
   m_UsedByEffector: 0
   m_UsedByComposite: 0
-  m_Offset: {x: 0, y: 0.8}
-  m_Size: {x: 0.88000005, y: 1.6}
+  m_Offset: {x: -0.061563004, y: 1.7302856}
+  m_Size: {x: 1.3041011, y: 3.4605713}
   m_Direction: 0
 --- !u!114 &3457267004733166403
 MonoBehaviour:
@@ -318,7 +318,7 @@ RectTransform:
   m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
   m_AnchorMin: {x: 0.5, y: 0.5}
   m_AnchorMax: {x: 0.5, y: 0.5}
-  m_AnchoredPosition: {x: -959.72, y: -538.14}
+  m_AnchoredPosition: {x: -959.75, y: -536.42}
   m_SizeDelta: {x: 221.4811, y: 63.7557}
   m_Pivot: {x: 0.5, y: 0.5}
 --- !u!222 &7407296825399317983

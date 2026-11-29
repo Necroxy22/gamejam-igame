@@ -42,6 +42,37 @@ namespace CuriesCrucible.UI
         [Header("Kolom Kiri: Panduan & Resep")]
         public Text recipeGuideText;
 
+        [Header("Teks (bisa diedit di Inspector)")]
+        [TextArea(10, 20)]
+        [SerializeField] private string recipeGuideContent =
+            "<b>RESEP ALKIMIA UTAMA:</b>\n" +
+            "1. <b>Gel Sabun Beku:</b> <color=#1E88E5>Basa</color> + <color=#00ACC1>Pendingin</color> (pH 11-12)\n" +
+            "   • Efek: <i>Root 3 detik + Slow 45%</i>\n\n" +
+            "2. <b>Kabut Asam Dingin:</b> <color=#E53935>Asam</color> + <color=#00ACC1>Pendingin</color> (pH 2-3)\n" +
+            "   • Efek: <i>AoE Damage + Slow, Kuat vs Basa</i>\n\n" +
+            "3. <b>Ledakan Es Instan:</b> <color=#00ACC1>Pendingin</color> + <color=#FBC02D>Katalis</color> (pH 6.5-7.5)\n" +
+            "   • Efek: <i>Kerusakan Besar (30 DMG) + Root 2s</i>\n\n" +
+            "4. <b>Asam Pelarut Karat:</b> <color=#E53935>Asam</color> + <color=#FBC02D>Katalis</color> (pH 2-3)\n" +
+            "   • Efek: <i>Korosif Kuat! Wajib vs Zombie Besi</i>\n\n" +
+            "5. <b>Bom Netralisasi:</b> <color=#E53935>Asam</color> + <color=#1E88E5>Basa</color> (pH 6.5-7.5)\n" +
+            "   • Efek: <i>DMG 26 (x4 vs Boss Unstable Amalgam!)</i>\n\n" +
+            "6. <b>Busa Sabun Mengembang:</b> <color=#1E88E5>Basa</color> + <color=#FBC02D>Katalis</color> (pH 11-12)\n" +
+            "   • Efek: <i>Knockback Kuat + Slow vs Zombie Asam</i>\n\n" +
+            "<b>PRINSIP REAKSI & MUTASI:</b>\n" +
+            "• Asam (-4.5), Basa (+4.5), Pendingin/Katalis (0).\n" +
+            "• Netralisasi menghasilkan hentakan eksotermik besar.\n" +
+            "• Waspadai mutasi zombie: Enlarge, SpeedUp, Harden!";
+
+        [Tooltip("Format teks slot kuali kosong. {0} = nomor slot.")]
+        [SerializeField] private string slotEmptyFormat = "Slot {0}\n[Kosong]";
+
+        [Tooltip("Format teks nilai pH. {0} = angka pH, {1} = status (Asam/Basa/Netral).")]
+        [SerializeField] private string phValueFormat = "pH: {0}  [{1}]";
+
+        [SerializeField] private string phStateAcid = "ASAM";
+        [SerializeField] private string phStateBase = "BASA";
+        [SerializeField] private string phStateNeutral = "NETRAL";
+
         float _displayedPH = 7f;
 
         void Awake()
@@ -175,7 +206,7 @@ namespace CuriesCrucible.UI
                 }
                 else
                 {
-                    txt.text = "Slot " + slotNum + "\n[Kosong]";
+                    txt.text = string.Format(slotEmptyFormat, slotNum);
                     txt.color = new Color(0.7f, 0.6f, 0.45f, 0.7f);
                 }
             }
@@ -201,47 +232,30 @@ namespace CuriesCrucible.UI
                 Color col;
                 if (_displayedPH < 6.4f)
                 {
-                    state = "ASAM";
+                    state = phStateAcid;
                     col = UITheme.PHAcidRed;
                 }
                 else if (_displayedPH > 7.6f)
                 {
-                    state = "BASA";
+                    state = phStateBase;
                     col = UITheme.PHBaseBlue;
                 }
                 else
                 {
-                    state = "NETRAL";
+                    state = phStateNeutral;
                     col = UITheme.PHNeutral;
                 }
 
-                phValueText.text = "pH: " + _displayedPH.ToString("0.0") + "  [" + state + "]";
+                phValueText.text = string.Format(phValueFormat, _displayedPH.ToString("0.0"), state);
                 phValueText.color = col;
             }
         }
 
         void PopulateRecipeGuide()
         {
-            if (recipeGuideText != null)
+            if (recipeGuideText != null && !string.IsNullOrEmpty(recipeGuideContent))
             {
-                recipeGuideText.text =
-                    "<b>RESEP ALKIMIA UTAMA:</b>\n" +
-                    "1. <b>Gel Sabun Beku:</b> <color=#1E88E5>Basa</color> + <color=#00ACC1>Pendingin</color> (pH 11-12)\n" +
-                    "   • Efek: <i>Root 3 detik + Slow 45%</i>\n\n" +
-                    "2. <b>Kabut Asam Dingin:</b> <color=#E53935>Asam</color> + <color=#00ACC1>Pendingin</color> (pH 2-3)\n" +
-                    "   • Efek: <i>AoE Damage + Slow, Kuat vs Basa</i>\n\n" +
-                    "3. <b>Ledakan Es Instan:</b> <color=#00ACC1>Pendingin</color> + <color=#FBC02D>Katalis</color> (pH 6.5-7.5)\n" +
-                    "   • Efek: <i>Kerusakan Besar (30 DMG) + Root 2s</i>\n\n" +
-                    "4. <b>Asam Pelarut Karat:</b> <color=#E53935>Asam</color> + <color=#FBC02D>Katalis</color> (pH 2-3)\n" +
-                    "   • Efek: <i>Korosif Kuat! Wajib vs Zombie Besi</i>\n\n" +
-                    "5. <b>Bom Netralisasi:</b> <color=#E53935>Asam</color> + <color=#1E88E5>Basa</color> (pH 6.5-7.5)\n" +
-                    "   • Efek: <i>DMG 26 (x4 vs Boss Unstable Amalgam!)</i>\n\n" +
-                    "6. <b>Busa Sabun Mengembang:</b> <color=#1E88E5>Basa</color> + <color=#FBC02D>Katalis</color> (pH 11-12)\n" +
-                    "   • Efek: <i>Knockback Kuat + Slow vs Zombie Asam</i>\n\n" +
-                    "<b>PRINSIP REAKSI & MUTASI:</b>\n" +
-                    "• Asam (-4.5), Basa (+4.5), Pendingin/Katalis (0).\n" +
-                    "• Netralisasi menghasilkan hentakan eksotermik besar.\n" +
-                    "• Waspadai mutasi zombie: Enlarge, SpeedUp, Harden!";
+                recipeGuideText.text = recipeGuideContent;
             }
         }
     }

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using CuriesCrucible.Alchemy;
 using CuriesCrucible.UI;
 using UnityEngine;
+using Color = UnityEngine.Color;
 
 namespace CuriesCrucible.Gameplay
 {
@@ -66,6 +67,12 @@ namespace CuriesCrucible.Gameplay
 
             [HideInInspector]
             public float animPhaseOffset = 0f;
+
+            [HideInInspector]
+            public float spawnElapsed = 1f;
+
+            [HideInInspector]
+            public float hoverAmount = 0f;
         }
 
         [Header("Referensi")]
@@ -73,6 +80,9 @@ namespace CuriesCrucible.Gameplay
         public Camera arenaCamera;
 
         [Header("Pengaturan Produksi")]
+        [Tooltip("Jika false, timer produksi gelembung dihentikan (mis. selama tutorial awal).")]
+        public bool productionEnabled = true;
+
         [Tooltip("Interval waktu penyulingan bahan per pipa (detik)")]
         public float productionInterval = 7.0f;
 
@@ -105,7 +115,7 @@ namespace CuriesCrucible.Gameplay
         [Tooltip("Kecepatan teks popup meluncur ke atas")]
         public float popupRiseSpeed = 1.6f;
 
-        // Internal tracking untuk feedback popup
+        // Internal tracking untuk feedback popup (+1)
         class FloatingPopup
         {
             public GameObject root;
@@ -116,8 +126,37 @@ namespace CuriesCrucible.Gameplay
             public Color baseColor;
         }
 
+        // Internal tracking untuk ikon panen yang meluncur ke HUD
+        class FlyingHarvestIcon
+        {
+            public GameObject root;
+            public SpriteRenderer sr;
+            public Vector3 p0;
+            public Vector3 p1;
+            public Vector3 p2;
+            public Vector3 initialScale;
+            public float duration;
+            public float elapsed;
+        }
+
+        // Internal tracking untuk percikan partikel burst saat panen
+        class HarvestSpark
+        {
+            public GameObject root;
+            public SpriteRenderer sr;
+            public Vector3 position;
+            public Vector3 velocity;
+            public Vector3 initialScale;
+            public Color baseColor;
+            public float duration;
+            public float elapsed;
+        }
+
         readonly List<FloatingPopup> _activePopups = new List<FloatingPopup>();
+        readonly List<FlyingHarvestIcon> _activeFlyingIcons = new List<FlyingHarvestIcon>();
+        readonly List<HarvestSpark> _activeSparks = new List<HarvestSpark>();
         Transform _popupContainer;
+        static Sprite s_SparkSprite;
 
         void Awake()
         {
@@ -136,6 +175,27 @@ namespace CuriesCrucible.Gameplay
         {
             if (Instance == this)
                 Instance = null;
+
+            for (int i = 0; i < _activePopups.Count; i++)
+            {
+                if (_activePopups[i] != null && _activePopups[i].root != null)
+                    Destroy(_activePopups[i].root);
+            }
+            _activePopups.Clear();
+
+            for (int i = 0; i < _activeFlyingIcons.Count; i++)
+            {
+                if (_activeFlyingIcons[i] != null && _activeFlyingIcons[i].root != null)
+                    Destroy(_activeFlyingIcons[i].root);
+            }
+            _activeFlyingIcons.Clear();
+
+            for (int i = 0; i < _activeSparks.Count; i++)
+            {
+                if (_activeSparks[i] != null && _activeSparks[i].root != null)
+                    Destroy(_activeSparks[i].root);
+            }
+            _activeSparks.Clear();
         }
 
         void Start()
@@ -145,13 +205,18 @@ namespace CuriesCrucible.Gameplay
 
         void Update()
         {
+            // Animasi feedback visual (popups, ikon meluncur ke HUD, burst sparks)
+            // selalu berjalan dengan Time.unscaledDeltaTime agar tidak macet saat dialog tutorial mem-pause game (timeScale == 0)
+            UpdatePopups();
+            UpdateFlyingIcons();
+            UpdateSparks();
+
             if (Time.timeScale <= 0f)
                 return;
 
             UpdateProduction();
             UpdateBubbleAnimations();
             HandleHarvestInput();
-            UpdatePopups();
         }
 
         public void ResolveReferences()
@@ -187,20 +252,28 @@ namespace CuriesCrucible.Gameplay
                     continue;
 
                 pipe.animPhaseOffset = i * 1.57f; // phase offset berbeda agar tidak bergerak sinkron kaku
+                pipe.spawnElapsed = 1f;
+                pipe.hoverAmount = 0f;
 
                 if (pipe.bubbleTransform != null)
+                {
                     pipe.initialLocalPos = pipe.bubbleTransform.localPosition;
+                    pipe.bubbleTransform.localRotation = Quaternion.identity;
+                }
 
-                // Terapkan warna bahan ke icon
-                if (pipe.iconRenderer != null)
-                    pipe.iconRenderer.color = AlchemyDatabase.IngredientColor(pipe.ingredientType);
-
-                // Pastikan sorting order benar
+                // Wajib: nonaktifkan backgroundRenderer dan pastikan sortingOrder
                 if (pipe.backgroundRenderer != null)
+                {
+                    pipe.backgroundRenderer.enabled = false;
                     pipe.backgroundRenderer.sortingOrder = bubbleSortingOrder;
+                }
 
+                // Wajib: ikon selalu Color.white (jangan ditimpa warna bahan)
                 if (pipe.iconRenderer != null)
+                {
+                    pipe.iconRenderer.color = Color.white;
                     pipe.iconRenderer.sortingOrder = bubbleSortingOrder + 1;
+                }
 
                 // Nonaktifkan gelembung di awal jika belum siap
                 if (pipe.bubbleRoot != null)
@@ -214,6 +287,9 @@ namespace CuriesCrucible.Gameplay
 
         void UpdateProduction()
         {
+            if (!productionEnabled)
+                return;
+
             if (alchemy == null)
                 return;
 
@@ -257,24 +333,35 @@ namespace CuriesCrucible.Gameplay
         {
             pipe.isBubbleActive = true;
             pipe.currentTimer = 0f;
+            pipe.spawnElapsed = 0f; // Reset timer pop-in 0.35 detik
+            pipe.hoverAmount = 0f;
+
+            if (pipe.backgroundRenderer != null)
+                pipe.backgroundRenderer.enabled = false;
+
+            if (pipe.iconRenderer != null)
+                pipe.iconRenderer.color = Color.white;
 
             if (pipe.bubbleRoot != null)
             {
                 pipe.bubbleRoot.SetActive(true);
 
-                // Efek spawn pop (skala kecil lalu membesar)
                 if (pipe.bubbleTransform != null)
+                {
                     pipe.bubbleTransform.localScale = Vector3.zero;
+                    pipe.bubbleTransform.localRotation = Quaternion.identity;
+                }
             }
         }
 
         // ------------------------------------------------------------------
-        // Animasi Bobbing & Pulse
+        // Animasi Bubble (Spawn Pop-In, Hover Zoom & Tilt, Bobbing & Pulse)
         // ------------------------------------------------------------------
 
         void UpdateBubbleAnimations()
         {
             float time = Time.time;
+            Vector2 mouseWorld = GetMouseWorldPosition();
 
             for (int i = 0; i < pipes.Count; i++)
             {
@@ -282,13 +369,45 @@ namespace CuriesCrucible.Gameplay
                 if (pipe == null || !pipe.isBubbleActive || pipe.bubbleTransform == null)
                     continue;
 
-                // Bobbing vertikal halus
+                // 1. Elastic Spawn Pop-In (0.35 detik): 0 -> 1.18 -> 1.0
+                pipe.spawnElapsed += Time.deltaTime;
+                float popScale = 1.0f;
+                if (pipe.spawnElapsed < 0.35f)
+                {
+                    float t = Mathf.Clamp01(pipe.spawnElapsed / 0.35f);
+                    if (t < 0.65f)
+                    {
+                        float u = t / 0.65f;
+                        popScale = Mathf.Sin(u * (Mathf.PI * 0.5f)) * 1.18f;
+                    }
+                    else
+                    {
+                        float u = (t - 0.65f) / 0.35f;
+                        float smooth = u * u * (3f - 2f * u);
+                        popScale = Mathf.Lerp(1.18f, 1.0f, smooth);
+                    }
+                }
+
+                // 2. Hover Tilt & Zoom saat kursor berada di atas bubble aktif
+                bool isHovered = IsPointInsidePipeBubble(pipe, mouseWorld);
+                float targetHover = isHovered ? 1f : 0f;
+                pipe.hoverAmount = Mathf.MoveTowards(pipe.hoverAmount, targetHover, Time.deltaTime * 8.0f);
+
+                float hoverScale = Mathf.Lerp(1.0f, 1.12f, pipe.hoverAmount);
+
+                // Kemiringan rotasi Z yang lebih ekspresif saat hover
+                float expressiveTilt = Mathf.Sin((time * 6.0f) + pipe.animPhaseOffset) * 12.0f * pipe.hoverAmount;
+                pipe.bubbleTransform.localRotation = Quaternion.Euler(0f, 0f, expressiveTilt);
+
+                // 3. Bobbing vertikal halus
                 float bobOffset = Mathf.Sin((time + pipe.animPhaseOffset) * bobbingSpeed) * bobbingAmplitude;
                 pipe.bubbleTransform.localPosition = pipe.initialLocalPos + new Vector3(0f, bobOffset, 0f);
 
-                // Denyut skala halus
+                // 4. Denyut skala halus (pulsing)
                 float pulse = 1f + Mathf.Sin((time + pipe.animPhaseOffset) * pulseSpeed) * pulseAmplitude;
-                pipe.bubbleTransform.localScale = Vector3.one * pulse;
+
+                // Gabungan skala akhir
+                pipe.bubbleTransform.localScale = Vector3.one * (popScale * pulse * hoverScale);
             }
         }
 
@@ -392,9 +511,17 @@ namespace CuriesCrucible.Gameplay
                 }
             }
 
+            // Animasi Harvest: Fly-to-HUD & Burst Sparks sebelum bubble disembunyikan
+            SpawnHarvestFlyToHUD(pipe);
+            SpawnBurstSparks(pipe);
+
             // Sembunyikan gelembung & reset timer
             pipe.isBubbleActive = false;
             pipe.currentTimer = 0f;
+            pipe.hoverAmount = 0f;
+
+            if (pipe.bubbleTransform != null)
+                pipe.bubbleTransform.localRotation = Quaternion.identity;
 
             if (pipe.bubbleRoot != null)
                 pipe.bubbleRoot.SetActive(false);
@@ -410,6 +537,249 @@ namespace CuriesCrucible.Gameplay
                 OnIngredientHarvested(pipe.ingredientType);
         }
 
+        // ------------------------------------------------------------------
+        // Harvest FX: Fly-to-HUD & Burst Sparks
+        // ------------------------------------------------------------------
+
+        void SpawnHarvestFlyToHUD(HarvestPipe pipe)
+        {
+            if (pipe.iconRenderer == null || pipe.iconRenderer.sprite == null)
+                return;
+
+            Vector3 spawnPos = pipe.bubbleTransform != null
+                ? pipe.bubbleTransform.position
+                : (pipe.pipeAnchor != null ? pipe.pipeAnchor.position : transform.position);
+
+            GameObject flyGo = new GameObject("Harvest_FlyIcon_" + pipe.ingredientType);
+            flyGo.transform.SetParent(_popupContainer, false);
+            flyGo.transform.position = spawnPos;
+
+            // Skala awal ikon terbang 0.85f agar terbaca jelas
+            Vector3 initScale = Vector3.one * 0.85f;
+            flyGo.transform.localScale = initScale;
+
+            SpriteRenderer sr = flyGo.AddComponent<SpriteRenderer>();
+            sr.sprite = pipe.iconRenderer.sprite;
+            sr.color = Color.white;
+            sr.sortingOrder = bubbleSortingOrder + 100;
+
+            // Tentukan posisi target area HUD kiri-bawah layar
+            Camera cam = arenaCamera != null ? arenaCamera : Camera.main;
+            Vector3 hudWorldPos;
+            if (cam != null)
+            {
+                float camDist = Mathf.Abs(cam.transform.position.z);
+                if (camDist < 0.1f) camDist = 10f;
+                Vector3 vp = new Vector3(0.08f, 0.08f, camDist);
+                hudWorldPos = cam.ViewportToWorldPoint(vp);
+                hudWorldPos.z = 0f;
+            }
+            else
+            {
+                hudWorldPos = new Vector3(-6.5f, -3.5f, 0f);
+            }
+
+            // Titik kontrol kurva melengkung (Quadratic Bezier)
+            Vector3 mid = (spawnPos + hudWorldPos) * 0.5f;
+            Vector3 arcOffset = Vector3.up * 1.8f;
+            if (spawnPos.x > hudWorldPos.x)
+                arcOffset += Vector3.right * 0.8f;
+            else
+                arcOffset += Vector3.left * 0.8f;
+
+            Vector3 controlPoint = mid + arcOffset;
+
+            _activeFlyingIcons.Add(new FlyingHarvestIcon
+            {
+                root = flyGo,
+                sr = sr,
+                p0 = spawnPos,
+                p1 = controlPoint,
+                p2 = hudWorldPos,
+                initialScale = initScale,
+                duration = 0.75f, // Durasi 0.75 detik agar terlihat jelas meluncur melengkung
+                elapsed = 0f
+            });
+        }
+
+        void UpdateFlyingIcons()
+        {
+            for (int i = _activeFlyingIcons.Count - 1; i >= 0; i--)
+            {
+                FlyingHarvestIcon icon = _activeFlyingIcons[i];
+                if (icon.root == null)
+                {
+                    _activeFlyingIcons.RemoveAt(i);
+                    continue;
+                }
+
+                icon.elapsed += Time.unscaledDeltaTime;
+                float t = Mathf.Clamp01(icon.elapsed / icon.duration);
+
+                // Quadratic Bezier interpolation
+                float u = 1f - t;
+                Vector3 currentPos = (u * u * icon.p0) + (2f * u * t * icon.p1) + (t * t * icon.p2);
+                icon.root.transform.position = currentPos;
+
+                // Mengecil dari 0.85f ke 0.35f
+                float currentScale = Mathf.Lerp(0.85f, 0.35f, t);
+                icon.root.transform.localScale = Vector3.one * currentScale;
+
+                // Memudar hanya di 30% akhir perjalanan (t > 0.7f)
+                if (icon.sr != null)
+                {
+                    float alpha = 1.0f;
+                    if (t > 0.7f)
+                    {
+                        float fadeProgress = (t - 0.7f) / 0.3f;
+                        alpha = Mathf.Clamp01(1f - fadeProgress);
+                    }
+                    icon.sr.color = new Color(1f, 1f, 1f, alpha);
+                }
+
+                if (t >= 1f)
+                {
+                    Destroy(icon.root);
+                    _activeFlyingIcons.RemoveAt(i);
+                }
+            }
+        }
+
+        static Sprite GetOrCreateSparkSprite()
+        {
+            if (s_SparkSprite != null && s_SparkSprite.texture != null)
+                return s_SparkSprite;
+
+            int size = 32;
+            Texture2D tex = new Texture2D(size, size, TextureFormat.RGBA32, false);
+            Color[] pixels = new Color[size * size];
+            Vector2 center = new Vector2(15.5f, 15.5f);
+            float maxRadius = 15.0f;
+
+            for (int y = 0; y < size; y++)
+            {
+                for (int x = 0; x < size; x++)
+                {
+                    float dist = Vector2.Distance(new Vector2(x, y), center);
+                    if (dist >= maxRadius)
+                    {
+                        pixels[y * size + x] = new Color(1f, 1f, 1f, 0f);
+                    }
+                    else
+                    {
+                        float norm = dist / maxRadius;
+                        // Kurva peluruhan yang lebih solid di tengah (Pow 1.25) agar bola cahaya tidak terlalu tipis
+                        float alpha = Mathf.Pow(1f - norm, 1.25f);
+                        pixels[y * size + x] = new Color(1f, 1f, 1f, alpha);
+                    }
+                }
+            }
+
+            tex.SetPixels(pixels);
+            tex.filterMode = FilterMode.Bilinear;
+            tex.wrapMode = TextureWrapMode.Clamp;
+            tex.Apply();
+
+            // PPU 32f agar 1 unit lokal sprite = 1 world unit
+            s_SparkSprite = Sprite.Create(tex, new Rect(0, 0, size, size), new Vector2(0.5f, 0.5f), 32f);
+            return s_SparkSprite;
+        }
+
+        void SpawnBurstSparks(HarvestPipe pipe)
+        {
+            Vector3 spawnPos = pipe.bubbleTransform != null
+                ? pipe.bubbleTransform.position
+                : (pipe.pipeAnchor != null ? pipe.pipeAnchor.position : transform.position);
+
+            Color tintColor = AlchemyDatabase.IngredientColor(pipe.ingredientType);
+            Sprite sparkSprite = GetOrCreateSparkSprite();
+
+            int sparkCount = 10; // 10 butir percikan
+
+            for (int i = 0; i < sparkCount; i++)
+            {
+                GameObject sparkGo = new GameObject("Harvest_Spark_" + i);
+                sparkGo.transform.SetParent(_popupContainer, false);
+                sparkGo.transform.position = spawnPos;
+
+                SpriteRenderer sr = sparkGo.AddComponent<SpriteRenderer>();
+                sr.sprite = sparkSprite;
+                sr.color = tintColor;
+                sr.sortingOrder = bubbleSortingOrder + 105;
+
+                // Ukuran awal partikel 0.22f hingga 0.36f world unit agar jelas terlihat di 1080p
+                float particleSize = UnityEngine.Random.Range(0.22f, 0.36f);
+                Vector3 initScale = Vector3.one * particleSize;
+                sparkGo.transform.localScale = initScale;
+
+                // Distribusi sudut melingkar dengan variasi acak per butir
+                float angleDeg = (i * (360f / sparkCount)) + UnityEngine.Random.Range(-12f, 12f);
+                float angleRad = angleDeg * Mathf.Deg2Rad;
+                float speed = UnityEngine.Random.Range(3.0f, 4.8f);
+
+                // Arah menyebar melesat keluar dengan sedikit bias naik
+                Vector3 dir = new Vector3(Mathf.Cos(angleRad), Mathf.Sin(angleRad) + 0.2f, 0f).normalized;
+                Vector3 initialVelocity = dir * speed;
+
+                _activeSparks.Add(new HarvestSpark
+                {
+                    root = sparkGo,
+                    sr = sr,
+                    position = spawnPos,
+                    velocity = initialVelocity,
+                    baseColor = tintColor,
+                    initialScale = initScale,
+                    duration = UnityEngine.Random.Range(0.55f, 0.75f), // Durasi 0.55 - 0.75 detik
+                    elapsed = 0f
+                });
+            }
+        }
+
+        void UpdateSparks()
+        {
+            for (int i = _activeSparks.Count - 1; i >= 0; i--)
+            {
+                HarvestSpark spark = _activeSparks[i];
+                if (spark.root == null)
+                {
+                    _activeSparks.RemoveAt(i);
+                    continue;
+                }
+
+                float dt = Time.unscaledDeltaTime;
+                spark.elapsed += dt;
+                float t = Mathf.Clamp01(spark.elapsed / spark.duration);
+
+                // Drag/damping eksponensial memakai Time.unscaledDeltaTime (melambat halus)
+                spark.velocity *= Mathf.Exp(-3.8f * dt);
+
+                // Gravitasi ringan
+                spark.velocity += Vector3.down * 1.6f * dt;
+
+                spark.position += spark.velocity * dt;
+                spark.root.transform.position = spark.position;
+
+                // Mengecil dan memudar (smooth fade-out)
+                float fade = 1f - t;
+                float smoothFade = fade * fade;
+
+                spark.root.transform.localScale = spark.initialScale * fade;
+
+                if (spark.sr != null)
+                {
+                    Color c = spark.baseColor;
+                    c.a = Mathf.Clamp01(smoothFade);
+                    spark.sr.color = c;
+                }
+
+                if (t >= 1f)
+                {
+                    Destroy(spark.root);
+                    _activeSparks.RemoveAt(i);
+                }
+            }
+        }
+
         /// <summary>Paksa munculkan gelembung panen untuk jenis bahan tertentu (berguna untuk tutorial / testing).</summary>
         public void ForceSpawnBubble(IngredientType type)
         {
@@ -420,6 +790,28 @@ namespace CuriesCrucible.Gameplay
                     ActivateBubble(pipes[i]);
                 }
             }
+        }
+
+        /// <summary>Paksa munculkan keempat gelembung panen sekaligus (dipakai tahap akhir tutorial).</summary>
+        public void ForceSpawnAllBubbles()
+        {
+            for (int i = 0; i < pipes.Count; i++)
+            {
+                if (pipes[i] != null)
+                    ActivateBubble(pipes[i]);
+            }
+        }
+
+        /// <summary>Jumlah gelembung panen yang masih aktif menunggu dipanen.</summary>
+        public int ActiveBubbleCount()
+        {
+            int count = 0;
+            for (int i = 0; i < pipes.Count; i++)
+            {
+                if (pipes[i] != null && pipes[i].isBubbleActive)
+                    count++;
+            }
+            return count;
         }
 
         string GetShortIngredientName(IngredientType type)
@@ -491,7 +883,7 @@ namespace CuriesCrucible.Gameplay
                     continue;
                 }
 
-                pop.age += Time.deltaTime;
+                pop.age += Time.unscaledDeltaTime;
                 float t = Mathf.Clamp01(pop.age / pop.duration);
 
                 // Bergerak meluncur ke atas

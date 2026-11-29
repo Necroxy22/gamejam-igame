@@ -137,7 +137,7 @@ namespace CuriesCrucible.EditorTools
 
                 bgRenderer.sprite = bubbleSprite;
                 bgRenderer.sortingOrder = harvester.bubbleSortingOrder;
-                bgRenderer.color = Color.white;
+                bgRenderer.enabled = false;
 
                 // Collider untuk deteksi klik
                 CircleCollider2D col = bubbleRoot.GetComponent<CircleCollider2D>();
@@ -165,7 +165,7 @@ namespace CuriesCrucible.EditorTools
 
                 iconRenderer.sprite = iconSprite;
                 iconRenderer.sortingOrder = harvester.bubbleSortingOrder + 1;
-                iconRenderer.color = AlchemyDatabase.IngredientColor(cfg.type);
+                iconRenderer.color = Color.white;
 
                 // Buat entry HarvestPipe
                 var pipeEntry = new TowerPipeHarvester.HarvestPipe

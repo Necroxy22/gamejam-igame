@@ -458,6 +458,9 @@ namespace CuriesCrucible.Arena25D
                 return;
             }
 
+            if (moveSpeed <= 0.0001f)
+                return;
+
             _waddlePhase += waddleSpeed * Time.deltaTime;
             transform.localRotation = Quaternion.Euler(0f, 0f, Mathf.Sin(_waddlePhase) * waddleAngle);
         }

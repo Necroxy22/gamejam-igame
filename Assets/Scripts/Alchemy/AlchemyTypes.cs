@@ -46,6 +46,52 @@ namespace CuriesCrucible.Alchemy
         }
     }
 
+    /// <summary>
+    /// Struktur slot Hotbar dinamis bergaya Minecraft (Max Stack = 8).
+    /// Dapat menyimpan tipe ramuan apa pun atau kosong (count == 0).
+    /// </summary>
+    [Serializable]
+    public class HotbarSlot
+    {
+        public bool hasPotion;
+        public PotionType potionType;
+        public int count;
+
+        public PotionType? Type
+        {
+            get => (hasPotion && count > 0) ? potionType : (PotionType?)null;
+            set
+            {
+                if (value.HasValue)
+                {
+                    hasPotion = true;
+                    potionType = value.Value;
+                }
+                else
+                {
+                    Clear();
+                }
+            }
+        }
+
+        public bool IsEmpty => !hasPotion || count <= 0;
+
+        public void Clear()
+        {
+            hasPotion = false;
+            count = 0;
+        }
+
+        public void Set(PotionType type, int amount)
+        {
+            hasPotion = amount > 0;
+            potionType = type;
+            count = Mathf.Max(0, amount);
+            if (count == 0)
+                hasPotion = false;
+        }
+    }
+
     /// <summary>Nama, warna, dan efek pH untuk setiap bahan / ramuan.</summary>
     public static class AlchemyDatabase
     {
@@ -133,6 +179,61 @@ namespace CuriesCrucible.Alchemy
         {
             return type == PotionType.KabutAsamDingin
                    || type == PotionType.AsamPelarutKarat;
+        }
+/// <summary>Daftar target zombie yang efektif (counter) berdasarkan matriks ZombieChemicalEntity.</summary>
+        public static string GetEffectiveTargetsText(PotionType type)
+        {
+            switch (type)
+            {
+                case PotionType.GelSabunBeku:
+                    return "Zombie Asam, Zombie Api";
+                case PotionType.KabutAsamDingin:
+                    return "Zombie Basa";
+                case PotionType.LedakanEsInstan:
+                    return "Zombie Api";
+                case PotionType.AsamPelarutKarat:
+                    return "Zombie Basa, Zombie Besi";
+                case PotionType.BomNetralisasi:
+                    return "Zombie Asam";
+                case PotionType.BusaSabunMengembang:
+                    return "Zombie Asam";
+                default:
+                    return "-";
+            }
+        }
+
+        /// <summary>Daftar zombie yang kebal atau memicu mutasi berbahaya jika terkena ramuan ini.</summary>
+        public static string GetAvoidTargetsText(PotionType type)
+        {
+            switch (type)
+            {
+                case PotionType.GelSabunBeku:
+                    return "Tidak ada";
+                case PotionType.KabutAsamDingin:
+                    return "Zombie Asam";
+                case PotionType.LedakanEsInstan:
+                    return "Tidak ada";
+                case PotionType.AsamPelarutKarat:
+                    return "Zombie Asam";
+                case PotionType.BomNetralisasi:
+                    return "Zombie Basa, Zombie Api, Zombie Besi";
+                case PotionType.BusaSabunMengembang:
+                    return "Zombie Basa, Zombie Besi";
+                default:
+                    return "-";
+            }
+        }
+
+        /// <summary>Gabungan Rich Text siap tampil untuk label Target pada kartu resep UI.</summary>
+        public static string FormatRecipeTargetRichText(PotionType type, string customEffectiveOverride = "")
+        {
+            string effective = string.IsNullOrWhiteSpace(customEffectiveOverride)
+                ? GetEffectiveTargetsText(type)
+                : customEffectiveOverride;
+            string avoid = GetAvoidTargetsText(type);
+
+            return $"<color=#7EE787>Efektif:</color> {effective}\n" +
+                   $"<color=#FF7B72>Jangan dilempar pada:</color> {avoid}";
         }
     }
 }

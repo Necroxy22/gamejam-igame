@@ -80,6 +80,10 @@ namespace CuriesCrucible.Arena25D
 
         [Header("Projectile")]
         public Sprite potionSprite;
+        [Tooltip("Override opsional sprite per jenis ramuan (0=GelSabunBeku, 1=KabutAsamDingin, " +
+                 "2=LedakanEsInstan, 3=AsamPelarutKarat, 4=BomNetralisasi, 5=BusaSabunMengembang). " +
+                 "Elemen null otomatis mengambil dari GameplayUIBridge.compoundPotionSprites, lalu fallback ke potionSprite.")]
+        public Sprite[] potionSprites = new Sprite[6];
         public Sprite shadowSprite;
 
         [Tooltip("Radius botol di dunia.")]
@@ -110,7 +114,9 @@ namespace CuriesCrucible.Arena25D
         public int minShadowSortingOrder = -90;
 
         [Header("Impact")]
-        [Tooltip("Sprite splash saat botol pecah (boleh sama dengan reticle).")]
+        [Tooltip("Urutan frame sprite animasi splash saat botol pecah (diputar sepanjang splashDuration).")]
+        [SerializeField] Sprite[] splashFrames;
+        [Tooltip("Sprite splash statis fallback jika splashFrames kosong.")]
         public Sprite splashSprite;
         public float impactRadius = 1.7f;
         public float impactDamage = 34f;
@@ -160,6 +166,7 @@ namespace CuriesCrucible.Arena25D
         {
             public GameObject Root;
             public SpriteRenderer Renderer;
+            public Sprite[] Frames;
             public float Age;
             public float Duration;
             public float StartScale;
@@ -172,10 +179,23 @@ namespace CuriesCrucible.Arena25D
 
         Camera _camera;
         Transform _projectileContainer;
+        CuriesCrucible.Gameplay.GameplayUIBridge _uiBridge;
         float _nextThrowTime;
         float _pulsePhase;
         Vector2 _aimPoint;
         bool _aimValid;
+        bool _inputBlocked;
+
+        public void SetInputBlocked(bool blocked)
+        {
+            _inputBlocked = blocked;
+            if (blocked)
+            {
+                _aimValid = false;
+                if (reticle != null)
+                    reticle.enabled = false;
+            }
+        }
 
         /// <summary>Titik AoE terakhir yang valid (world XY).</summary>
         public Vector2 CurrentAimPoint { get { return _aimPoint; } }
@@ -310,14 +330,26 @@ namespace CuriesCrucible.Arena25D
             if (CuriesCrucible.Gameplay.GameplayUIBridge.IsPointerOverInteractiveUI())
                 return true;
 
+            // 1b. Sedang drag & drop ramuan dari Hotbar
+            if (CuriesCrucible.UI.HotbarSlotDraggable.IsDragging)
+                return true;
+
             // 2. Spotlight zombie kartu aktif
             if (CuriesCrucible.Gameplay.ZombieIntroSpotlight.IsSpotlightActive)
                 return true;
 
-            // 3. Raycast UI selektif: hanya blokir jika menyentuh kontrol Selectable (Button dll)
-            //    Abaikan jika hanya canvas transparan, dimmer, background, dsb.
+            // 3. Blokir jika pointer (mouse atau touch) berada di atas elemen UI EventSystem
             if (EventSystem.current != null)
             {
+                if (EventSystem.current.IsPointerOverGameObject())
+                    return true;
+
+                for (int i = 0; i < Input.touchCount; i++)
+                {
+                    if (EventSystem.current.IsPointerOverGameObject(Input.GetTouch(i).fingerId))
+                        return true;
+                }
+
                 PointerEventData ped = new PointerEventData(EventSystem.current)
                 {
                     position = Input.mousePosition
@@ -344,8 +376,12 @@ namespace CuriesCrucible.Arena25D
 
         void UpdateAim()
         {
-            if (Time.timeScale <= 0f || CuriesCrucible.Gameplay.ZombieIntroSpotlight.IsSpotlightActive)
+            bool towerDead = CuriesCrucible.Gameplay.TowerHealthManager.Instance != null
+                && CuriesCrucible.Gameplay.TowerHealthManager.Instance.IsGameOver;
+
+            if (_inputBlocked || towerDead || Time.timeScale <= 0f || CuriesCrucible.Gameplay.ZombieIntroSpotlight.IsSpotlightActive)
             {
+                _aimValid = false;
                 if (reticle != null)
                     reticle.enabled = false;
                 return;
@@ -501,15 +537,17 @@ namespace CuriesCrucible.Arena25D
             potionGo.transform.SetParent(container, false);
             potionGo.transform.position = new Vector3(start.x, start.y, 0f);
 
+            Sprite activePotionSprite = ResolvePotionSprite(potion);
+
             var potionRenderer = potionGo.AddComponent<SpriteRenderer>();
-            potionRenderer.sprite = potionSprite;
+            potionRenderer.sprite = activePotionSprite;
             potionRenderer.sortingOrder = potionSortingOrder;
-            potionRenderer.color = Color.Lerp(potion.color, Color.white, 0.35f);
+            potionRenderer.color = Color.white;
 
             projectile.Potion = potionGo;
             projectile.PotionRenderer = potionRenderer;
 
-            float potionSpriteSize = potionSprite != null ? Mathf.Max(0.0001f, potionSprite.bounds.size.x) : 1f;
+            float potionSpriteSize = activePotionSprite != null ? Mathf.Max(0.0001f, activePotionSprite.bounds.size.x) : 1f;
             projectile.PotionBaseScale = (potionRadius * 2f) / potionSpriteSize;
 
             // --- Bayangan (lurus di tanah) ---
@@ -550,6 +588,29 @@ namespace CuriesCrucible.Arena25D
 
             // Mainkan SFX lempar ramuan
             GameAudioManager.Instance?.PlayThrowSFX();
+        }
+
+        Sprite ResolvePotionSprite(MixedPotion potion)
+        {
+            if (potion != null)
+            {
+                int index = (int)potion.type;
+
+                if (potionSprites != null && index >= 0 && index < potionSprites.Length && potionSprites[index] != null)
+                    return potionSprites[index];
+
+                if (_uiBridge == null)
+                    _uiBridge = CuriesCrucible.Gameplay.GameplayUIBridge.Instance ?? FindObjectOfType<CuriesCrucible.Gameplay.GameplayUIBridge>();
+
+                if (_uiBridge != null)
+                {
+                    Sprite uiSprite = _uiBridge.SafeCompoundSprite(index);
+                    if (uiSprite != null)
+                        return uiSprite;
+                }
+            }
+
+            return potionSprite;
         }
 
         MixedPotion CreateFallbackPotion()
@@ -669,7 +730,11 @@ namespace CuriesCrucible.Arena25D
 
         void SpawnSplash(Vector2 point, float radius, Color color)
         {
-            Sprite sprite = splashSprite != null ? splashSprite : reticle != null ? reticle.sprite : null;
+            Sprite[] activeFrames = ResolveValidSplashFrames(out Sprite firstFrame);
+            Sprite sprite = firstFrame != null
+                ? firstFrame
+                : (splashSprite != null ? splashSprite : (reticle != null ? reticle.sprite : null));
+
             if (sprite == null)
                 return;
 
@@ -679,6 +744,7 @@ namespace CuriesCrucible.Arena25D
 
             var renderer = splashGo.AddComponent<SpriteRenderer>();
             renderer.sprite = sprite;
+            renderer.color = color;
             renderer.sortingOrder = Arena25DMath.GroundSortingOrder(point.y, splashSortingOffset, -90);
 
             float perspective = Arena25DMath.PerspectiveScale(
@@ -691,11 +757,30 @@ namespace CuriesCrucible.Arena25D
             {
                 Root = splashGo,
                 Renderer = renderer,
+                Frames = activeFrames,
                 Duration = Mathf.Max(0.05f, splashDuration),
                 StartScale = fullScale * 0.35f,
                 EndScale = fullScale * 1.1f,
                 Color = color
             });
+        }
+
+        Sprite[] ResolveValidSplashFrames(out Sprite firstFrame)
+        {
+            firstFrame = null;
+            if (splashFrames == null || splashFrames.Length == 0)
+                return null;
+
+            for (int i = 0; i < splashFrames.Length; i++)
+            {
+                if (splashFrames[i] != null)
+                {
+                    firstFrame = splashFrames[i];
+                    return splashFrames;
+                }
+            }
+
+            return null;
         }
 
         void UpdateSplashes()
@@ -712,6 +797,18 @@ namespace CuriesCrucible.Arena25D
 
                 splash.Age += Time.deltaTime;
                 float t = Mathf.Clamp01(splash.Age / splash.Duration);
+
+                if (splash.Frames != null && splash.Frames.Length > 0)
+                {
+                    int frameIndex = Mathf.Clamp(
+                        Mathf.FloorToInt(t * splash.Frames.Length),
+                        0,
+                        splash.Frames.Length - 1);
+
+                    Sprite targetFrame = splash.Frames[frameIndex];
+                    if (targetFrame != null && splash.Renderer.sprite != targetFrame)
+                        splash.Renderer.sprite = targetFrame;
+                }
 
                 float scale = Mathf.Lerp(splash.StartScale, splash.EndScale, t);
                 splash.Root.transform.localScale = new Vector3(scale, scale * Arena25DMath.DefaultPerspectiveSquash, 1f);

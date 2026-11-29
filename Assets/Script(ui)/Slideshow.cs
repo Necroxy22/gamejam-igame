@@ -1,9 +1,8 @@
-using System.Collections;
 using UnityEngine;
 using UnityEngine.UI;
 using TMPro;
 
-public class TutorialSlideshow : MonoBehaviour
+public class Slideshow : MonoBehaviour
 {
     [Header("Daftar Halaman Slide")]
     public GameObject[] slides;
@@ -25,6 +24,16 @@ public class TutorialSlideshow : MonoBehaviour
     private Vector2[] posisiAwal;
     private bool sudahInisialisasi = false;
 
+    // State machine transisi berbasis Update() + Time.unscaledDeltaTime (Zero Coroutine)
+    private bool _sedangTransisi = false;
+    private int _transisiIndexLama = -1;
+    private int _transisiIndexBaru = -1;
+    private float _transisiWaktu = 0f;
+    private Vector2 _posAwalLama;
+    private Vector2 _posTargetLama;
+    private Vector2 _posMulaiBaru;
+    private Vector2 _posTargetBaru;
+
     void Awake()
     {
         Inisialisasi();
@@ -33,11 +42,23 @@ public class TutorialSlideshow : MonoBehaviour
     void OnEnable()
     {
         Inisialisasi();
-        StopAllCoroutines();
+        _sedangTransisi = false;
 
         indexSekarang = 0;
         ResetSemuaSlideKe(indexSekarang);
         UpdateTombolDanTeks();
+    }
+
+    void OnDisable()
+    {
+        _sedangTransisi = false;
+    }
+
+    void Update()
+    {
+        if (!_sedangTransisi) return;
+
+        UpdateTransisi(Time.unscaledDeltaTime);
     }
 
     private void Inisialisasi()
@@ -69,6 +90,7 @@ public class TutorialSlideshow : MonoBehaviour
     // Hubungkan ke On Click () tombol Next (>)
     public void NextSlide()
     {
+        if (slides == null) return;
         if (indexSekarang < slides.Length - 1)
         {
             MulaiTransisi(indexSekarang + 1, 1);
@@ -78,6 +100,7 @@ public class TutorialSlideshow : MonoBehaviour
     // Hubungkan ke On Click () tombol Prev (<)
     public void PrevSlide()
     {
+        if (slides == null) return;
         if (indexSekarang > 0)
         {
             MulaiTransisi(indexSekarang - 1, -1);
@@ -86,7 +109,9 @@ public class TutorialSlideshow : MonoBehaviour
 
     private void MulaiTransisi(int indexBaru, int arah)
     {
-        StopAllCoroutines();
+        Inisialisasi();
+        _sedangTransisi = false;
+
         // Rapikan posisi slide lain jika pemain mengklik tombol dengan cepat
         ResetSemuaSlideKe(indexSekarang);
 
@@ -94,56 +119,91 @@ public class TutorialSlideshow : MonoBehaviour
         indexSekarang = indexBaru;
         UpdateTombolDanTeks();
 
-        StartCoroutine(AnimasiTransisi(indexLama, indexBaru, arah));
-    }
+        if (slides == null || indexLama < 0 || indexLama >= slides.Length || indexBaru < 0 || indexBaru >= slides.Length)
+            return;
 
-    private IEnumerator AnimasiTransisi(int indexLama, int indexBaru, int arah)
-    {
         GameObject slideLama = slides[indexLama];
         GameObject slideBaru = slides[indexBaru];
+        if (slideLama == null || slideBaru == null)
+        {
+            ResetSemuaSlideKe(indexBaru);
+            return;
+        }
 
-        CanvasGroup cgLama = canvasGroups[indexLama];
-        CanvasGroup cgBaru = canvasGroups[indexBaru];
+        _transisiIndexLama = indexLama;
+        _transisiIndexBaru = indexBaru;
+        _transisiWaktu = 0f;
 
-        RectTransform rtLama = rectTransforms[indexLama];
-        RectTransform rtBaru = rectTransforms[indexBaru];
+        _posAwalLama = posisiAwal[indexLama];
+        _posTargetLama = _posAwalLama - new Vector2(arah * jarakGeser, 0f);
 
-        Vector2 posAwalLama = posisiAwal[indexLama];
-        Vector2 posTargetLama = posAwalLama - new Vector2(arah * jarakGeser, 0f);
-
-        Vector2 posMulaiBaru = posisiAwal[indexBaru] + new Vector2(arah * jarakGeser, 0f);
-        Vector2 posTargetBaru = posisiAwal[indexBaru];
+        _posMulaiBaru = posisiAwal[indexBaru] + new Vector2(arah * jarakGeser, 0f);
+        _posTargetBaru = posisiAwal[indexBaru];
 
         // Siapkan slide baru sebelum animasi dimulai
         slideBaru.SetActive(true);
-        cgBaru.alpha = 0f;
-        rtBaru.anchoredPosition = posMulaiBaru;
+        if (canvasGroups[indexBaru] != null) canvasGroups[indexBaru].alpha = 0f;
+        if (rectTransforms[indexBaru] != null) rectTransforms[indexBaru].anchoredPosition = _posMulaiBaru;
 
-        float waktu = 0f;
-        while (waktu < durasiTransisi)
+        if (durasiTransisi <= 0.0001f)
         {
-            waktu += Time.unscaledDeltaTime;
-            float t = Mathf.Clamp01(waktu / durasiTransisi);
-            float smoothT = Mathf.SmoothStep(0f, 1f, t);
-
-            // Slide lama memudar & bergeser keluar
-            cgLama.alpha = 1f - smoothT;
-            rtLama.anchoredPosition = Vector2.Lerp(posAwalLama, posTargetLama, smoothT);
-
-            // Slide baru muncul & bergeser masuk ke tengah
-            cgBaru.alpha = smoothT;
-            rtBaru.anchoredPosition = Vector2.Lerp(posMulaiBaru, posTargetBaru, smoothT);
-
-            yield return null;
+            SelesaikanTransisi();
+            return;
         }
 
-        // Pastikan kondisi akhir presisi
-        slideLama.SetActive(false);
-        cgLama.alpha = 1f;
-        rtLama.anchoredPosition = posAwalLama;
+        _sedangTransisi = true;
+    }
 
-        cgBaru.alpha = 1f;
-        rtBaru.anchoredPosition = posTargetBaru;
+    private void UpdateTransisi(float dt)
+    {
+        if (slides == null || _transisiIndexLama < 0 || _transisiIndexBaru < 0)
+        {
+            _sedangTransisi = false;
+            return;
+        }
+
+        _transisiWaktu += dt;
+        float t = Mathf.Clamp01(_transisiWaktu / Mathf.Max(0.0001f, durasiTransisi));
+        float smoothT = Mathf.SmoothStep(0f, 1f, t);
+
+        CanvasGroup cgLama = canvasGroups[_transisiIndexLama];
+        CanvasGroup cgBaru = canvasGroups[_transisiIndexBaru];
+        RectTransform rtLama = rectTransforms[_transisiIndexLama];
+        RectTransform rtBaru = rectTransforms[_transisiIndexBaru];
+
+        // Slide lama memudar & bergeser keluar
+        if (cgLama != null) cgLama.alpha = 1f - smoothT;
+        if (rtLama != null) rtLama.anchoredPosition = Vector2.Lerp(_posAwalLama, _posTargetLama, smoothT);
+
+        // Slide baru muncul & bergeser masuk ke tengah
+        if (cgBaru != null) cgBaru.alpha = smoothT;
+        if (rtBaru != null) rtBaru.anchoredPosition = Vector2.Lerp(_posMulaiBaru, _posTargetBaru, smoothT);
+
+        if (t >= 1f)
+        {
+            SelesaikanTransisi();
+        }
+    }
+
+    private void SelesaikanTransisi()
+    {
+        _sedangTransisi = false;
+
+        if (slides == null) return;
+
+        if (_transisiIndexLama >= 0 && _transisiIndexLama < slides.Length && slides[_transisiIndexLama] != null)
+        {
+            slides[_transisiIndexLama].SetActive(false);
+            if (canvasGroups[_transisiIndexLama] != null) canvasGroups[_transisiIndexLama].alpha = 1f;
+            if (rectTransforms[_transisiIndexLama] != null) rectTransforms[_transisiIndexLama].anchoredPosition = _posAwalLama;
+        }
+
+        if (_transisiIndexBaru >= 0 && _transisiIndexBaru < slides.Length && slides[_transisiIndexBaru] != null)
+        {
+            slides[_transisiIndexBaru].SetActive(true);
+            if (canvasGroups[_transisiIndexBaru] != null) canvasGroups[_transisiIndexBaru].alpha = 1f;
+            if (rectTransforms[_transisiIndexBaru] != null) rectTransforms[_transisiIndexBaru].anchoredPosition = _posTargetBaru;
+        }
     }
 
     private void ResetSemuaSlideKe(int indexAktif)
@@ -171,4 +231,11 @@ public class TutorialSlideshow : MonoBehaviour
             teksHalaman.text = (indexSekarang + 1) + " / " + slides.Length;
         }
     }
+}
+
+/// <summary>
+/// Alias kompatibilitas jika ada komponen yang merujuk TutorialSlideshow.
+/// </summary>
+public class TutorialSlideshow : Slideshow
+{
 }

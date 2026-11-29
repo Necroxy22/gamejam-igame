@@ -15,8 +15,8 @@ namespace CuriesCrucible.Gameplay
 
         [Min(1)] public int count = 5;
 
-        [Tooltip("Jeda antar spawn (detik). Default 5.0f agar tempo lebih santai.")]
-        [Min(0.1f)] public float interval = 5.0f;
+        [Tooltip("Tidak lagi dipakai untuk timing: jarak spawn diatur terpusat oleh WaveManager (merata sepanjang durasi lagu, 4-6 detik).")]
+        [Min(0f)] public float interval = 5.0f;
 
         [Tooltip("Gantian jalur kiri/kanan tiap spawn.")]
         public bool alternatePaths = true;
@@ -56,12 +56,25 @@ namespace CuriesCrucible.Gameplay
 
     /// <summary>
     /// Wave spawner: Tutorial -> Easy -> Normal -> Hard -> Boss.
-    /// Spawn zombie dari prefab, memasang waypoint kiri/kanan, memberi hadiah ramuan,
-    /// dan menandai wave selesai saat semua zombie hilang.
+    ///
+    /// Pacing dirancang agar sinkron dengan BGM (satu lagu = satu wave):
+    /// - Durasi wave = panjang clip BGM wave yang aktif (fallback 80 detik / 1:20 bila clip jauh lebih pendek/panjang).
+    /// - Total zombie disebar MERATA sepanjang durasi wave (timeline ternormalisasi), satu zombie per waktu.
+    /// - Jarak antar spawn selalu >= <see cref="minSpawnInterval"/> (4.0s) dan tidak pernah melebihi jeda napas maksimal.
+    /// - Jarak bertahap mengecil dari wave awal ke wave akhir (Wave 1 ~6s, wave akhir ~3.5-4s).
+    /// - Bila batas zombie hidup tercapai, jadwal spawn digeser (bukan di-burst) agar tidak pernah spawn bersamaan.
     /// </summary>
     [DisallowMultipleComponent]
     public class WaveManager : MonoBehaviour
     {
+        public static WaveManager Instance { get; private set; }
+
+        /// <summary>Durasi patokan satu wave (detik): 1 menit 20 detik.</summary>
+        public const float ReferenceWaveDuration = 80f;
+
+        /// <summary>Jarak waktu minimum absolut antar-spawn (detik).</summary>
+        public const float MinSpawnIntervalFloor = 3.5f;
+
         [Header("Referensi")]
         public TowerHealthManager tower;
         public AlchemyManager alchemy;
@@ -82,28 +95,44 @@ namespace CuriesCrucible.Gameplay
         public bool autoStart = true;
         [Tooltip("Waktu tunggu awal sebelum wave pertama dimulai (detik).")]
         public float initialDelay = 8f;
-        [Tooltip("Jeda persiapan antar-wave setelah semua zombie di wave sebelumnya dikalahkan (detik, default 6.0f).")]
-        public float betweenWaveDelay = 6f;
-        [Tooltip("Interval spawn default (detik).")]
-        public float spawnInterval = 3.0f;
+        [Tooltip("Jeda tenang antar-wave setelah semua zombie di wave sebelumnya dikalahkan (detik, default 4.5f, rentang disarankan 4-5 detik).")]
+        public float betweenWaveDelay = 4.5f;
 
-        [Header("Ritme Spawn Bertahap (Pacing Alkimia)")]
-        [Tooltip("Batas maksimal zombie yang boleh hidup bersamaan di arena (default 5). Jika tercapai, timer spawn ditahan.")]
+        [Header("Sinkronisasi Durasi Wave dengan Lagu")]
+        [Tooltip("Gunakan panjang clip BGM wave yang aktif sebagai durasi wave. Jika clip lebih pendek/panjang ekstrem, durasi dikembalikan ke 80 detik.")]
+        public bool syncWaveDurationWithMusic = true;
+        [Tooltip("Durasi patokan wave bila clip BGM tidak tersedia (detik, default 80f = 1 menit 20 detik).")]
+        [Min(20f)] public float fallbackWaveDuration = ReferenceWaveDuration;
+        [Tooltip("Batas toleransi: bila durasi clip di luar rentang [80 x toleransiMinimum, 80 x toleransiMaksimum] detik, dipakai durasi patokan 80 detik.")]
+        [Min(0.1f)] public float minClipDurationRatio = 0.55f;
+        [Tooltip("Batas toleransi atas terhadap 80 detik (1.35 => clip maksimal ~108 detik dianggap pas untuk satu wave).")]
+        [Min(1f)] public float maxClipDurationRatio = 1.35f;
+
+        [Header("Pacing Spawn (Anti-Spam)")]
+        [Tooltip("Jarak waktu minimum antar-spawn pada Wave 1 (detik, default 6.0f, santai).")]
+        [Min(MinSpawnIntervalFloor)] public float wave1SpawnInterval = 6.0f;
+        [Tooltip("Jarak waktu minimum antar-spawn pada wave terakhir (detik, default 4.0f; tidak boleh di bawah 3.5s).")]
+        [Min(MinSpawnIntervalFloor)] public float finalWaveSpawnInterval = 4.0f;
+        [Tooltip("Jarak antar-spawn tidak pernah melebihi nilai ini (detik, default 12f). Menjaga ritme tetap hidup bila jumlah zombie wave sedikit.")]
+        [Min(1f)] public float maxSpawnInterval = 12f;
+        [Tooltip("Jarak minimum antar-spawn yang tidak boleh dilanggar pada kondisi apa pun (detik, default 4.0f).")]
+        [Min(MinSpawnIntervalFloor)] public float minSpawnInterval = 4.0f;
+
+        [Tooltip("Batas maksimal zombie yang boleh hidup bersamaan di arena (default 5). Jika tercapai, jadwal spawn digeser, bukan di-burst.")]
         public int maxAliveEnemies = 5;
 
-        [Tooltip("Interval dasar spawn pada Wave 1 (detik, default 3.2f).")]
-        public float wave1SpawnInterval = 3.2f;
+        [Tooltip("Jeda tenang di awal wave sebelum zombie pertama muncul (detik, default 3.5f).")]
+        [Min(0.5f)] public float firstSpawnDelay = 3.5f;
 
-        [Tooltip("Interval dasar spawn pada Wave terakhir (detik, default 2.2f, tidak boleh di bawah 2.0s).")]
-        public float finalWaveSpawnInterval = 2.2f;
-
-        [Tooltip("Variasi acak tipis interval spawn (+/- detik, misal 0.3f untuk rentang 2.7s - 3.3s pada tempo 3.0s).")]
-        public float spawnIntervalJitter = 0.3f;
+        [Header("Debug")]
+        [Tooltip("Tampilkan jadwal spawn (interval & waktu) ke Console saat wave dimulai.")]
+        public bool logSpawnSchedule = true;
 
         [Header("Tutorial Hook")]
         [Tooltip("Jika true, WaveManager menahan jalannya wave sampai tutorial selesai.")]
         public bool isPausedByTutorial = false;
 
+        /// <summary>Lepaskan penahanan tutorial dan mulai wave pertama setelah jeda pembuka singkat.</summary>
         public void ResumeAfterTutorial()
         {
             isPausedByTutorial = false;
@@ -113,7 +142,7 @@ namespace CuriesCrucible.Gameplay
         }
 
         // ------------------------------------------------------------------
-        // Runtime
+        // Runtime state
         // ------------------------------------------------------------------
 
         class SpawnItem
@@ -125,12 +154,28 @@ namespace CuriesCrucible.Gameplay
         readonly List<SpawnItem> _queue = new List<SpawnItem>();
         readonly List<ZombieChemicalEntity> _activeZombies = new List<ZombieChemicalEntity>();
 
+        /// <summary>Timeline spawn ternormalisasi (0..1) untuk wave aktif.</summary>
+        readonly List<float> _scheduleNorm = new List<float>();
+
+        /// <summary>Durasi wave aktif (detik).</summary>
+        float _waveDuration = ReferenceWaveDuration;
+
+        /// <summary>Waktu berjalan dalam wave aktif (hanya maju saat gameplay tidak dijeda).</summary>
+        float _waveClock;
+
+        /// <summary>Waktu wave aktif saat zombie terakhir muncul.</summary>
+        float _lastSpawnClock;
+
+        /// <summary>Offset penundaan akibat batas zombie hidup (anti-burst).</summary>
+        float _scheduleDelay;
+
+        int _spawnedThisWave;
         float _spawnTimer;
         float _nextWaveTimer;
         bool _waitingForNextWave;
 
         /// <summary>Index wave saat ini (-1 = belum mulai).</summary>
-        public int CurrentWaveIndex { get; private set; }
+        public int CurrentWaveIndex { get; private set; } = -1;
 
         /// <summary>Jumlah zombie yang masih hidup di arena.</summary>
         public int AliveZombies
@@ -146,6 +191,15 @@ namespace CuriesCrucible.Gameplay
         public bool IsWaitingForNextWave { get { return _waitingForNextWave; } }
         public bool IsGameComplete { get; private set; }
         public int TotalWaves { get { return waves != null ? waves.Count : 0; } }
+
+        /// <summary>Durasi wave aktif (detik). Sebelum wave dimulai = durasi yang akan dipakai wave berikutnya.</summary>
+        public float CurrentWaveDuration { get { return _waveDuration; } }
+
+        /// <summary>Jumlah zombie yang sudah muncul di wave aktif.</summary>
+        public int SpawnedThisWave { get { return _spawnedThisWave; } }
+
+        /// <summary>Jumlah zombie yang masih menunggu jadwal spawn di wave aktif.</summary>
+        public int PendingSpawns { get { return _queue.Count; } }
 
         public WaveDefinition CurrentWave
         {
@@ -163,7 +217,14 @@ namespace CuriesCrucible.Gameplay
 
         void Awake()
         {
+            if (Instance != null && Instance != this)
+            {
+                Destroy(this);
+                return;
+            }
+            Instance = this;
             ResolveReferences();
+            SanitizeTuning();
         }
 
         void OnEnable()
@@ -189,14 +250,20 @@ namespace CuriesCrucible.Gameplay
 
         void OnDestroy()
         {
+            if (Instance == this)
+                Instance = null;
             ResetSpawningState();
         }
 
         public void ResetSpawningState()
         {
-            StopAllCoroutines();
             _queue.Clear();
             _activeZombies.Clear();
+            _scheduleNorm.Clear();
+            _waveClock = 0f;
+            _lastSpawnClock = 0f;
+            _scheduleDelay = 0f;
+            _spawnedThisWave = 0;
             _spawnTimer = 0f;
             _nextWaveTimer = 0f;
             _waitingForNextWave = false;
@@ -206,6 +273,7 @@ namespace CuriesCrucible.Gameplay
         void Start()
         {
             ResolveReferences();
+            SanitizeTuning();
 
             if (autoStart)
             {
@@ -275,6 +343,21 @@ namespace CuriesCrucible.Gameplay
             return found;
         }
 
+        /// <summary>Kembalikan nilai tuning ke batas aman (anti-burst + futur-proof jika diubah dari Inspector).</summary>
+        void SanitizeTuning()
+        {
+            minSpawnInterval = Mathf.Min(Mathf.Max(MinSpawnIntervalFloor, minSpawnInterval), maxSpawnInterval);
+            wave1SpawnInterval = Mathf.Max(minSpawnInterval, wave1SpawnInterval);
+            finalWaveSpawnInterval = Mathf.Max(minSpawnInterval, finalWaveSpawnInterval);
+            wave1SpawnInterval = Mathf.Max(wave1SpawnInterval, finalWaveSpawnInterval);
+            firstSpawnDelay = Mathf.Max(0.5f, firstSpawnDelay);
+            fallbackWaveDuration = Mathf.Max(20f, fallbackWaveDuration);
+            minClipDurationRatio = Mathf.Clamp(minClipDurationRatio, 0.1f, 1f);
+            maxClipDurationRatio = Mathf.Max(1f, maxClipDurationRatio);
+            betweenWaveDelay = Mathf.Clamp(betweenWaveDelay, 4f, 5f);
+            maxAliveEnemies = Mathf.Max(1, maxAliveEnemies);
+        }
+
         // ------------------------------------------------------------------
         // Wave control
         // ------------------------------------------------------------------
@@ -282,6 +365,7 @@ namespace CuriesCrucible.Gameplay
         public void StartNextWave()
         {
             ResolveReferences();
+            SanitizeTuning();
 
             if (waves == null || waves.Count == 0)
             {
@@ -297,8 +381,8 @@ namespace CuriesCrucible.Gameplay
             }
 
             // Bersihkan timer dan antrean lama untuk mencegah double-spawning
-            StopAllCoroutines();
             _queue.Clear();
+            _scheduleNorm.Clear();
 
             CurrentWaveIndex++;
 
@@ -306,18 +390,31 @@ namespace CuriesCrucible.Gameplay
 
             IsWaveActive = true;
             _waitingForNextWave = false;
+            _waveClock = 0f;
+            _lastSpawnClock = 0f;
+            _scheduleDelay = 0f;
+            _spawnedThisWave = 0;
 
             Debug.Log("[Wave] " + wave.waveName + " dimulai" +
                       (string.IsNullOrEmpty(wave.subtitle) ? "" : " - " + wave.subtitle));
 
             GiveWaveBonuses(wave);
-            BuildQueue(wave);
 
-            // Mainkan BGM pertempuran wave sesuai nomor urut (1-based)
+            // Durasi wave mengikuti panjang lagu wave ini, lalu sebar spawn secara merata di sepanjang durasi tersebut.
+            _waveDuration = ResolveWaveDuration(CurrentWaveIndex);
+
+            BuildQueue(wave);
+            BuildSpawnSchedule(_queue.Count);
+
+            // Zombie pertama muncul setelah jeda pembuka (default 3.5s) agar pemain sempat membaca situasi
+            // dan mulai meracik ramuan sebelum zombie menyentuh menara.
+            _spawnTimer = GetEffectiveOpeningDelay();
+
+            // Mainkan BGM pertempuran wave sesuai nomor urut (1-based). Loop dimatikan: 1 lagu = 1 wave.
             GameAudioManager.Instance?.PlayWaveBGM(CurrentWaveIndex + 1);
 
-            // Jeda awal sebelum zombie pertama wave ini muncul (mengikuti tempo wave)
-            _spawnTimer = GetNextSpawnInterval();
+            if (logSpawnSchedule)
+                LogSpawnSchedule();
         }
 
         void GiveWaveBonuses(WaveDefinition wave)
@@ -332,94 +429,216 @@ namespace CuriesCrucible.Gameplay
                 alchemy.AddRandomIngredient(wave.bonusIngredients);
         }
 
+        /// <summary>
+        /// Durasi wave = panjang clip BGM yang dipakai wave ini.
+        /// Clip yang terlalu pendek/panjang (di luar toleransi) dikembalikan ke durasi patokan 80 detik.
+        /// </summary>
+        public float ResolveWaveDuration(int zeroBasedWaveIndex)
+        {
+            float fallback = Mathf.Max(20f, fallbackWaveDuration > 0f ? fallbackWaveDuration : ReferenceWaveDuration);
+
+            if (!syncWaveDurationWithMusic)
+                return fallback;
+
+            AudioClip clip = GameAudioManager.Instance != null
+                ? GameAudioManager.Instance.GetWaveMusicClip(zeroBasedWaveIndex + 1)
+                : null;
+
+            if (clip == null || clip.length <= 0.01f)
+                return fallback;
+
+            float minAllowed = fallback * minClipDurationRatio;
+            float maxAllowed = fallback * maxClipDurationRatio;
+
+            if (clip.length < minAllowed || clip.length > maxAllowed)
+                return fallback;
+
+            return clip.length;
+        }
+
+        /// <summary>
+        /// Susun antrean zombie sesuai durasi lagu: jumlah ideal = sisaDurasi / jeda dasar,
+        /// sehingga tepat satu zombie setiap ~6s (Wave 1) hingga ~4s (wave akhir) sepanjang lagu.
+        /// Pola tipe & jalur diulang berurutan agar variasi zombie tetap terjaga.
+        /// </summary>
         void BuildQueue(WaveDefinition wave)
         {
             if (wave == null || wave.entries == null)
                 return;
 
-            bool leftSide = true;
+            // Kumpulkan prefab yang valid beserta preferensi jalurnya.
+            var prefabs = new List<ZombieChemicalEntity>();
+            var alternate = new List<bool>();
+            var startLeft = new List<bool>();
 
-            int totalWaveLimit = int.MaxValue;
-            if (CurrentWaveIndex == 0)
-            {
-                // Wave 1: batasi jumlah sedikit (maksimal 5 zombie) agar pemain sempat adaptasi & meracik
-                totalWaveLimit = 5;
-            }
-
-            int enqueued = 0;
             for (int e = 0; e < wave.entries.Length; e++)
             {
                 WaveSpawnEntry entry = wave.entries[e];
-
                 if (entry == null || entry.prefab == null)
                     continue;
 
-                int count = entry.count;
+                int count = Mathf.Max(1, entry.count);
                 for (int i = 0; i < count; i++)
                 {
-                    if (enqueued >= totalWaveLimit)
-                        break;
-
-                    bool useLeft = entry.alternatePaths ? leftSide : entry.startFromLeft;
-
-                    _queue.Add(new SpawnItem
-                    {
-                        prefab = entry.prefab,
-                        leftSide = useLeft
-                    });
-
-                    enqueued++;
-
-                    if (entry.alternatePaths)
-                        leftSide = !leftSide;
+                    prefabs.Add(entry.prefab);
+                    alternate.Add(entry.alternatePaths);
+                    startLeft.Add(entry.startFromLeft);
                 }
-
-                if (enqueued >= totalWaveLimit)
-                    break;
             }
 
-            // Jika Wave 1 memiliki prefab tetapi jumlah entri di bawah 4 (misal default 3),
-            // tambahkan sampai minimal 4 agar berada di rentang 4–5 zombie
-            if (CurrentWaveIndex == 0 && enqueued < 4 && _queue.Count > 0)
+            if (prefabs.Count == 0)
+                return;
+
+            // Jumlah target: satu zombie setiap `jeda dasar` selama durasi lagu.
+            int idealCount = GetIdealSpawnCount(CurrentWaveIndex, _waveDuration);
+
+            // Wave 1 (tutorial): batasi 4-8 zombie agar pemain sempat adaptasi & meracik,
+            // tetapi lagu tetap terisi (jarak <= ~7s, tidak setengah lagu sepi).
+            if (CurrentWaveIndex == 0)
+                idealCount = Mathf.Clamp(idealCount, 4, 8);
+
+            // Kapasitas keras: tidak lebih dari satu zombie per minSpawnInterval (anti-burst).
+            int capacity = Mathf.Max(2, Mathf.FloorToInt(_waveDuration / minSpawnInterval));
+            idealCount = Mathf.Min(idealCount, capacity);
+
+            bool leftSide = true;
+            for (int i = 0; i < idealCount; i++)
             {
-                ZombieChemicalEntity fallbackPrefab = _queue[0].prefab;
-                while (enqueued < 4)
+                int source = i % prefabs.Count;
+                bool useLeft = alternate[source] ? leftSide : startLeft[source];
+
+                _queue.Add(new SpawnItem
                 {
-                    _queue.Add(new SpawnItem
-                    {
-                        prefab = fallbackPrefab,
-                        leftSide = leftSide
-                    });
+                    prefab = prefabs[source],
+                    leftSide = useLeft
+                });
+
+                if (alternate[source])
                     leftSide = !leftSide;
-                    enqueued++;
-                }
             }
         }
 
-        /// <summary>
-        /// Hitung interval jeda spawn zombie berikutnya secara bertahap & ritmis:
-        /// - Wave 1: jeda ~3.2 detik (tempo santai).
-        /// - Wave akhir: jeda minimal ~2.2 detik (meningkat kesulitannya).
-        /// - Variasi acak tipis 2.7f s/d 3.3f detik per spawn pada tempo 3.0s.
-        /// - Clamping ketat: interval tidak pernah di bawah 2.0 detik.
-        /// </summary>
-        public float GetNextSpawnInterval()
+        /// <summary>Jeda dasar antar-spawn sesuai progres wave (Wave 1 santai -> wave akhir lebih padat, tetap >= minSpawnInterval).</summary>
+        public float GetBaseSpawnInterval()
+        {
+            return GetBaseSpawnIntervalFor(CurrentWaveIndex);
+        }
+
+        /// <summary>Jeda dasar antar-spawn untuk wave ke-<paramref name="zeroBasedWaveIndex"/> (dipakai juga oleh verifikasi/tooling).</summary>
+        public float GetBaseSpawnIntervalFor(int zeroBasedWaveIndex)
         {
             float progress = 0f;
             if (TotalWaves > 1)
+                progress = Mathf.Clamp01((float)zeroBasedWaveIndex / (TotalWaves - 1));
+
+            float baseInterval = Mathf.Lerp(wave1SpawnInterval, finalWaveSpawnInterval, progress);
+            return Mathf.Clamp(baseInterval, minSpawnInterval, maxSpawnInterval);
+        }
+
+        /// <summary>
+        /// Jumlah zombie yang ideal untuk wave ini: satu zombie setiap `jeda dasar` (Wave 1 ~6s,
+        /// wave akhir ~4s) selama durasi lagu.
+        /// Menggunakan ceiling terhadap toleransi 1.15x agar lagu tetap terisi sampai akhir
+        /// tanpa jarak antar-spawn melorot di bawah 4 detik.
+        /// </summary>
+        public int GetIdealSpawnCount(int zeroBasedWaveIndex, float waveDuration)
+        {
+            float usable = Mathf.Max(1f, waveDuration - GetEffectiveOpeningDelay(waveDuration));
+            float step = GetBaseSpawnIntervalFor(zeroBasedWaveIndex);
+
+            // Sedikit toleransi (jarak boleh ~1.15x jeda dasar) agar lagu ber-count kecil tetap terisi penuh.
+            return Mathf.Max(2, Mathf.CeilToInt(usable / (step * 1.15f)));
+        }
+
+        /// <summary>
+        /// Bangun timeline spawn sepanjang durasi wave (satu lagu = satu wave).
+        ///
+        /// Jumlah zombie sudah dipilih agar cocok dengan durasi lagu (lihat <see cref="GetIdealSpawnCount"/>),
+        /// jadi spawn cukup disebar merata: jarak = usable / jumlahZombie, berpusat di
+        /// <see cref="GetBaseSpawnInterval"/> (Wave 1 ~6s -> wave akhir ~4s).
+        /// Saat lagu lebih panjang dari kebutuhan, rangkaian spawn diketengahkan sehingga sisa durasi
+        /// dibagi rata di depan &amp; belakang (bukan menumpuk di awal lalu menganggur panjang).
+        /// Jarak akhir dijepit [minSpawnInterval, maxSpawnInterval]: tidak pernah di-burst dan
+        /// tidak pernah terlalu lembek. Hasil disimpan sebagai nilai ternormalisasi (0..1).
+        /// </summary>
+        void BuildSpawnSchedule(int spawnCount)
+        {
+            _scheduleNorm.Clear();
+
+            if (spawnCount <= 0)
+                return;
+
+            float opening = GetEffectiveOpeningDelay();
+            float usable = Mathf.Max(0.5f, _waveDuration - opening);
+
+            float step = Mathf.Clamp(GetBaseSpawnInterval(), minSpawnInterval, maxSpawnInterval);
+
+            // Jarak merata: tidak lebih lebar dari batas napas maksimum, tidak pernah lebih rapat dari
+            // minSpawnInterval (anti-burst mutlak). Jarak `step` menjadi batas bawah NORMAL, tetapi boleh
+            // dilonggarkan hingga 1.15x bila wave ber-count kecil agar lagu tetap terisi sampai akhir.
+            float lowerBound = Mathf.Min(Mathf.Max(step, minSpawnInterval), step * 1.15f);
+            float gap = Mathf.Clamp(usable / spawnCount, lowerBound, maxSpawnInterval);
+
+            // Rata tengah: sisa ruang dibagi sama rata di depan & belakang rangkaian spawn.
+            float span = gap * (spawnCount - 1);
+            float slack = Mathf.Max(0f, usable - span);
+            float startDelay = slack * 0.5f;
+
+            for (int i = 0; i < spawnCount; i++)
             {
-                progress = Mathf.Clamp01((float)CurrentWaveIndex / (TotalWaves - 1));
+                float timeInUsable = startDelay + gap * i;
+                _scheduleNorm.Add(Mathf.Clamp01(timeInUsable / usable));
+            }
+        }
+
+        /// <summary>Waktu absolut (detik sejak wave mulai) untuk spawn ke-<paramref name="index"/>.</summary>
+        public float GetScheduledSpawnTime(int index)
+        {
+            if (index < 0)
+                return 0f;
+            if (index >= _scheduleNorm.Count)
+                return _waveDuration;
+
+            float openingDelay = GetEffectiveOpeningDelay();
+            float usable = Mathf.Max(0.5f, _waveDuration - openingDelay);
+            return openingDelay + _scheduleNorm[index] * usable;
+        }
+
+        float GetEffectiveOpeningDelay()
+        {
+            return GetEffectiveOpeningDelay(_waveDuration);
+        }
+
+        /// <summary>Jeda pembuka efektif (detik). Dibatasi 35% durasi wave agar tidak "menelan" sebagian besar lagu.</summary>
+        public float GetEffectiveOpeningDelay(float waveDuration)
+        {
+            float reference = waveDuration > 0.01f ? waveDuration : Mathf.Max(20f, fallbackWaveDuration);
+            return Mathf.Min(firstSpawnDelay, Mathf.Max(1f, reference * 0.35f));
+        }
+
+        void LogSpawnSchedule()
+        {
+            float opening = GetEffectiveOpeningDelay();
+            var sb = new System.Text.StringBuilder();
+            sb.Append("[Wave] ").Append(CurrentWave != null ? CurrentWave.waveName : "Wave");
+            sb.Append(" | durasi=").Append(_waveDuration.ToString("F1")).Append("s");
+            sb.Append(" | zombie=").Append(_queue.Count);
+            sb.Append(" | jeda dasar=").Append(GetBaseSpawnInterval().ToString("F2")).Append("s");
+            sb.Append(" | spawn pertama t=").Append(opening.ToString("F2")).Append("s\n");
+
+            float prev = opening;
+            for (int i = 0; i < _scheduleNorm.Count; i++)
+            {
+                float t = GetScheduledSpawnTime(i);
+                float gap = i == 0 ? 0f : t - prev;
+                sb.Append("  #").Append(i + 1).Append(" t=").Append(t.ToString("F2")).Append("s");
+                if (i > 0)
+                    sb.Append(" (+").Append(gap.ToString("F2")).Append("s)");
+                sb.Append('\n');
+                prev = t;
             }
 
-            // Interpolasi jeda dasar dari Wave 1 ke Wave akhir
-            float baseInterval = Mathf.Lerp(wave1SpawnInterval, finalWaveSpawnInterval, progress);
-
-            // Variasi acak tipis (+/- spawnIntervalJitter)
-            float jitter = UnityEngine.Random.Range(-spawnIntervalJitter, spawnIntervalJitter);
-            float calculated = baseInterval + jitter;
-
-            // Jangan pernah di bawah 2.0 detik
-            return Mathf.Max(2.0f, calculated);
+            Debug.Log(sb.ToString());
         }
 
         void UpdateSpawning()
@@ -427,23 +646,57 @@ namespace CuriesCrucible.Gameplay
             if (_queue.Count == 0)
                 return;
 
-            // Batas maksimal zombie hidup bersamaan di arena (maxAliveEnemies).
-            // Jika sudah mencapai batas, tahan timer spawn sampai ada zombie yang mati.
-            if (AliveZombies >= maxAliveEnemies)
+            // Waktu wave hanya maju selama gameplay berjalan (spotlight intro mem-bekukan timeScale).
+            if (Time.timeScale > 0f)
+                _waveClock += Time.deltaTime;
+
+            // Batas maksimal zombie hidup bersamaan di arena.
+            // Jika tercapai, geser jadwal spawn ke depan — zombie berikutnya TIDAK di-burst bersamaan.
+            if (AliveZombies >= maxAliveEnemies && _spawnTimer <= 0f)
+            {
+                _scheduleDelay += Time.deltaTime;
                 return;
+            }
 
             _spawnTimer -= Time.deltaTime;
 
             if (_spawnTimer > 0f)
                 return;
 
+            // Anti-burst mutlak: satu zombie per frame, antrean minimal.
             SpawnItem item = _queue[0];
             _queue.RemoveAt(0);
 
             SpawnZombie(item.prefab, item.leftSide);
 
-            // Jadwalkan spawn berikutnya secara ritmis
+            _spawnedThisWave++;
+            _lastSpawnClock = _waveClock;
+            _scheduleDelay = 0f;
+
             _spawnTimer = GetNextSpawnInterval();
+        }
+
+        /// <summary>
+        /// Jarak waktu ke spawn berikutnya berdasarkan timeline.
+        /// Selalu berada di rentang [minSpawnInterval, maxSpawnInterval] dan tidak pernah lebih rapat
+        /// dari jarak terjadwal (selisih aktual antar dua zombie berbeda >= minSpawnInterval).
+        /// </summary>
+        public float GetNextSpawnInterval()
+        {
+            if (_queue.Count == 0)
+                return maxSpawnInterval;
+
+            int nextIndex = _spawnedThisWave;
+            float nextTime = GetScheduledSpawnTime(nextIndex) + _scheduleDelay;
+
+            // Jangan lebih rapat dari jarak terjadwal semula (anti-burst, walau spawn tertunda).
+            float scheduledGap = GetScheduledSpawnTime(nextIndex) - GetScheduledSpawnTime(nextIndex - 1);
+            float minTime = _lastSpawnClock + Mathf.Max(minSpawnInterval, scheduledGap);
+            float maxTime = _lastSpawnClock + Mathf.Max(maxSpawnInterval, scheduledGap) + _scheduleDelay;
+
+            nextTime = Mathf.Clamp(nextTime, minTime, Mathf.Max(minTime, maxTime));
+
+            return Mathf.Clamp(nextTime - _waveClock, minSpawnInterval, Mathf.Max(minSpawnInterval, maxSpawnInterval));
         }
 
         void SpawnZombie(ZombieChemicalEntity prefab, bool leftSide)
@@ -530,10 +783,11 @@ namespace CuriesCrucible.Gameplay
 
         void CompleteWave()
         {
-            StopAllCoroutines();
             IsWaveActive = false;
             _queue.Clear();
+            _scheduleNorm.Clear();
             _spawnTimer = 0f;
+            _scheduleDelay = 0f;
 
             WaveDefinition wave = CurrentWave;
 
@@ -549,9 +803,9 @@ namespace CuriesCrucible.Gameplay
             }
 
             _waitingForNextWave = true;
-            _nextWaveTimer = Mathf.Max(1f, betweenWaveDelay);
+            _nextWaveTimer = Mathf.Clamp(betweenWaveDelay, 4f, 5f);
 
-            // Jeda antar-wave / interlude (crafting ramuan)
+            // Jeda antar-wave / interlude (crafting ramuan) — crossfade halus 2 detik.
             GameAudioManager.Instance?.PlayInterludeBGM();
         }
 

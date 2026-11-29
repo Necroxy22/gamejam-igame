@@ -1,7 +1,9 @@
 using System.Collections.Generic;
 using CuriesCrucible.Alchemy;
+using CuriesCrucible.Audio;
 using CuriesCrucible.UI;
 using UnityEngine;
+using UnityEngine.EventSystems;
 using UnityEngine.SceneManagement;
 using UnityEngine.UI;
 
@@ -47,20 +49,31 @@ namespace CuriesCrucible.Gameplay
         public GameObject hotbarRoot;
         public GameObject optionsPanel;
         public GameObject pauseMenu;
-        public GameObject recipePanel;
+
+        [SerializeField] private GameObject recipeDrawerRoot;
+        public GameObject RecipeDrawerRoot => recipeDrawerRoot;
+        [Tooltip("Tombol tab laci resep (opsional).")]
+        [SerializeField] private Button recipeDrawerTabButton;
+        [SerializeField] private float drawerClosedPosX = -463f;
+        [SerializeField] private float drawerOpenPosX = -856f;
+        [SerializeField] private float drawerSlideSpeed = 12f;
+        [SerializeField] private bool startDrawerOpen = false;
 
         [Header("Bottom — Display Stok 4 Bahan Dasar")]
         [Tooltip("4 elemen display stok bahan (0=Basa/Biru, 1=Pendingin/Cyan, 2=Asam/Merah, 3=Katalis/Kuning).")]
         public Component[] stockDisplayTexts = new Component[4];
         public Button[] ingredientButtons = new Button[4];
 
-        [Header("Hotbar — 6 Slot Tetap Ramuan")]
+        [Header("Hotbar — 6 Slot Dinamis Ramuan (Minecraft Style)")]
         [Tooltip("6 slot ramuan berurutan dari kiri ke kanan berdasarkan posisi X.")]
         public RectTransform[] hotbarSlotRoots = new RectTransform[6];
+        [Tooltip("Child Image ikon botol ramuan di dalam masing-masing inv1–inv6.")]
         public Image[] hotbarIcons = new Image[6];
         public Button[] hotbarButtons = new Button[6];
-        public TMPro.TextMeshProUGUI[] hotbarKeyLabels = new TMPro.TextMeshProUGUI[6];
         public TMPro.TextMeshProUGUI[] hotbarCountBadges = new TMPro.TextMeshProUGUI[6];
+
+        [Tooltip("Sembunyikan badge teks jumlah jika slot kosong (count == 0).")]
+        public bool hideEmptyCountBadge = true;
 
         [Tooltip("Tombol lingkaran tengah Hotbar untuk meracik ramuan slot aktif.")]
         public Button centerBrewButton;
@@ -74,6 +87,22 @@ namespace CuriesCrucible.Gameplay
         public Image craftResultImage;
         public Component craftPHText;
 
+        [Header("Crafting Panel — Indikator Jarum pH")]
+        [Tooltip("Objek jarum (Garis) pada meteran pH Craft_panel. Jarum berputar pada sumbu Z lokal.")]
+        public RectTransform craftPHNeedle;
+        [Tooltip("Sudut Z jarum saat pH = 0 (Asam penuh di kiri).")]
+        public float phNeedleMinAngle = 75f;
+        [Tooltip("Sudut Z jarum saat pH = 14 (Basa penuh di kanan).")]
+        public float phNeedleMaxAngle = -75f;
+        [Tooltip("Offset kalibrasi agar jarum lurus ke tengah saat pH 7.0.")]
+        public float phNeedleZeroOffset = 35f;
+        [Tooltip("Kecepatan halus pergerakan jarum (memakai unscaledDeltaTime).")]
+        public float phNeedleSmoothSpeed = 10f;
+        [Tooltip("Jeda pengukuran (detik) sebelum jarum menunjuk pH target & hasil pratinjau muncul.")]
+        public float phMeasureDelay = 1.0f;
+        [Tooltip("10 sudut Rotation Z jarum untuk masing-masing blok warna dari kiri (Asam / blok 0) ke kanan (Basa / blok 9).")]
+        public float[] phSegmentAngles = new float[10] { 105f, 90f, 75f, 60f, 44f, 27f, 11f, -5f, -20f, -34f };
+
         [Header("Crafting Panel — Panel Stok 4 Bahan Dasar (Kiri)")]
         public TMPro.TMP_Text[] craftStockBadgeTexts = new TMPro.TMP_Text[4];
         public Image[] craftStockIconImages = new Image[4];
@@ -82,7 +111,6 @@ namespace CuriesCrucible.Gameplay
         [Header("Top — Status")]
         public Component towerHpText;
         public Component waveText;
-        public Button recipeButton;
 
         [Header("Pause / Opsi")]
         public Button pauseOpenButton;
@@ -107,6 +135,14 @@ namespace CuriesCrucible.Gameplay
 
         [Tooltip("Kecepatan geser laci resep (px/detik, memakai unscaledDeltaTime).")]
         public float recipeDrawerSpeed = 1600f;
+
+        [Header("Laci Resep — Label (bisa diedit di Inspector)")]
+        [Tooltip("Glyph panah pada tab laci saat TERBUKA.")]
+        public string drawerTabArrowOpen = ">";
+        [Tooltip("Glyph panah pada tab laci saat TERTUTUP.")]
+        public string drawerTabArrowClose = "<";
+        [Tooltip("Format teks badge jumlah stok. {0} = jumlah.")]
+        public string stockCountFormat = "{0}x";
 
         [Tooltip("Nama scene menu utama untuk tombol Quit.")]
         public string mainMenuScene = "Main_Menu";
@@ -178,6 +214,7 @@ namespace CuriesCrucible.Gameplay
         // ------------------------------------------------------------------
 
         bool _paused;
+        bool _craftAutoPaused;   // true bila Craft_panel yang menyebabkan timeScale = 0
         float _musicVolume = 1f;
         float _sfxVolume = 1f;
 
@@ -186,11 +223,20 @@ namespace CuriesCrucible.Gameplay
         string _lastWave = "";
         readonly int[] _lastIngredientStock = { -1, -1, -1, -1 };
         readonly int[] _lastPotionStock = { -1, -1, -1, -1, -1, -1 };
+        readonly int[] _lastSlotType = { -2, -2, -2, -2, -2, -2 };
         int _lastSelectedSlot = -1;
 
         // Cache status kuali untuk Meja Racik (hindari sync sprite tiap frame)
         int _lastMixSlot1 = -1;
         int _lastMixSlot2 = -1;
+
+        // Timer pengukuran jarum pH (100% tanpa Coroutine, basis unscaledDeltaTime).
+        bool _phMeasuring;            // sedang fase mencari pH (1 detik pertama)
+        float _phMeasureTimer;        // akumulator detik selama fase pengukuran
+        float _phSearchPhase;         // fase osilasi efek "mencari-cari" jarum
+        float _phNeedleCurrentAngle;  // sudut Z jarum saat ini (untuk lerp halus)
+        bool _phResultVisible;        // hasil pratinjau boleh tampil (jeda selesai)
+        Button _craftResultButton;    // tombol pada kotak Hasil (pengganti Simpan)
 
         // Laci Buku Resep Geser (dibangun sekali; data dibaca dari field Inspector di atas)
         RectTransform _recipeDrawer;
@@ -213,8 +259,8 @@ namespace CuriesCrucible.Gameplay
         Image[] _recipeIngredientAIcons;
         Image[] _recipeIngredientBIcons;
 
-        const string PrefMusic = "MusicVolume";
-        const string PrefSfx = "SFXVolume";
+        const string PrefMusic = "SavedMusicVol";
+        const string PrefSfx = "SavedSFXVol";
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
         static void Bootstrap()
@@ -259,7 +305,6 @@ namespace CuriesCrucible.Gameplay
             Instance = this;
 
             ResolveManagers();
-            AutoWire();
             LoadAudioPrefs();
 
             ApplyKeyboardTakeover();
@@ -267,6 +312,19 @@ namespace CuriesCrucible.Gameplay
             if (craftPanel != null) craftPanel.SetActive(false);
             if (optionsPanel != null) optionsPanel.SetActive(false);
             if (pauseMenu != null) pauseMenu.SetActive(false);
+            EnsureGameOverPopupController();
+            if (recipeDrawerRoot != null)
+            {
+                recipeDrawerRoot.SetActive(true);
+                _recipeDrawerOpen = startDrawerOpen;
+                RectTransform drawerRt = recipeDrawerRoot.GetComponent<RectTransform>();
+                if (drawerRt != null)
+                {
+                    Vector2 pos = drawerRt.anchoredPosition;
+                    pos.x = _recipeDrawerOpen ? drawerOpenPosX : drawerClosedPosX;
+                    drawerRt.anchoredPosition = pos;
+                }
+            }
             Time.timeScale = 1f;
 
             // Sumber tunggal sprite tetap aman bila komponen lain membangun ulang ikon
@@ -290,15 +348,22 @@ namespace CuriesCrucible.Gameplay
             // langsung memakai sprite dari sumber tunggal.
             AutoAssignBaseSpritesFromProject();
 
-            AutoWire();
-
             WireIngredients();
-            WireHotbar();
+            BindHotbarInteractions();
             WireCraftPanel();
             WireButtons();
             WireSliders();
 
             ApplyAllPotionSprites();
+
+            // Inisialisasi jarum pH dari orientasi awal di scene (sudut netral pH 7).
+            if (craftPHNeedle != null)
+            {
+                _phNeedleCurrentAngle = craftPHNeedle.localEulerAngles.z;
+                _phResultVisible = false;
+                _phMeasuring = false;
+            }
+
             RefreshUI(true);
         }
 
@@ -321,8 +386,35 @@ namespace CuriesCrucible.Gameplay
         void Update()
         {
             HandleKeyboard();
-            UpdateRecipeDrawer();
+            HandleButtonClickSfx();
+            UpdateRecipeDrawerSlide();
+            UpdatePHNeedle();
             RefreshUI(false);
+        }
+
+        /// <summary>
+        /// Putar SFX klik otomatis untuk setiap tombol UI yang diklik (raycast di posisi kursor).
+        /// Aman saat Time.timeScale = 0 (memakai Input langsung).
+        /// </summary>
+        void HandleButtonClickSfx()
+        {
+            if (!Input.GetMouseButtonDown(0))
+                return;
+            if (EventSystem.current == null)
+                return;
+
+            PointerEventData ped = new PointerEventData(EventSystem.current) { position = Input.mousePosition };
+            List<RaycastResult> hits = new List<RaycastResult>();
+            EventSystem.current.RaycastAll(ped, hits);
+
+            for (int i = 0; i < hits.Count; i++)
+            {
+                if (hits[i].gameObject != null && hits[i].gameObject.GetComponent<Button>() != null)
+                {
+                    GameAudioManager.Instance?.PlayUIButtonClickSFX();
+                    return;
+                }
+            }
         }
 
         void ResolveManagers()
@@ -330,6 +422,16 @@ namespace CuriesCrucible.Gameplay
             if (alchemy == null) alchemy = AlchemyManager.Instance.Ensure(() => FindObjectOfType<AlchemyManager>());
             if (tower == null) tower = TowerHealthManager.Instance.Ensure(() => FindObjectOfType<TowerHealthManager>());
             if (waves == null) waves = FindObjectOfType<WaveManager>();
+        }
+
+        void EnsureGameOverPopupController()
+        {
+            if (FindObjectOfType<GameOverPopupController>() != null)
+                return;
+
+            GameObject host = canvas != null ? canvas.gameObject : gameObject;
+            if (host != null && host.GetComponent<GameOverPopupController>() == null)
+                host.AddComponent<GameOverPopupController>();
         }
 
         void ApplyKeyboardTakeover()
@@ -342,16 +444,46 @@ namespace CuriesCrucible.Gameplay
         // Input Keyboard (1-6, R, Q, E, C/Tab, Esc) — Tanpa Coroutine
         // ------------------------------------------------------------------
 
+        static bool IsPrologueTutorialActive()
+        {
+            PrologueTutorialManager ptm = PrologueTutorialManager.Instance;
+            return ptm != null &&
+                   ptm.CurrentState != PrologueState.Completed &&
+                   ptm.CurrentState != PrologueState.NotStarted;
+        }
+
         void HandleKeyboard()
         {
+            // Tombol P: Hotkey Pause utama yang 100% aman di browser WebGL Fullscreen
+            // (tidak bentrok dengan tombol Escape yang dipakai browser untuk keluar Fullscreen).
+            if (Input.GetKeyDown(KeyCode.P))
+            {
+                if (!IsPrologueTutorialActive() && !ZombieIntroSpotlight.IsSpotlightActive)
+                {
+                    if (optionsPanel != null && optionsPanel.activeSelf)
+                        CloseOptions();
+                    else
+                        TogglePause();
+                }
+                return;
+            }
+
             if (Input.GetKeyDown(KeyCode.Escape))
             {
                 if (optionsPanel != null && optionsPanel.activeSelf)
+                {
                     CloseOptions();
+                }
                 else if (craftPanel != null && craftPanel.activeSelf)
-                    CloseCraftPanel();
-                else
+                {
+                    // Jangan tutup Craft_panel secara paksa saat tahap tutorial Step 5-6 sedang mengunci panel.
+                    if (!PrologueTutorialManager.IsCraftPanelLockedByTutorial())
+                        CloseCraftPanel();
+                }
+                else if (!IsPrologueTutorialActive() && !ZombieIntroSpotlight.IsSpotlightActive)
+                {
                     TogglePause();
+                }
                 return;
             }
 
@@ -419,6 +551,34 @@ namespace CuriesCrucible.Gameplay
         // Craft Panel Aksi & Helper
         // ------------------------------------------------------------------
 
+        /// <summary>
+        /// Auto-pause gameplay saat Craft_panel terbuka (timeScale = 0, BGM tetap mengalun).
+        /// Tidak bentrok dengan Pause Menu (jika menu jeda aktif,
+        /// timeScale tidak dipulihkan saat craft ditutup).
+        /// </summary>
+        void SetCraftAutoPause(bool open)
+        {
+            if (open)
+            {
+                if (_craftAutoPaused) return;
+                _craftAutoPaused = true;
+
+                Time.timeScale = 0f;
+            }
+            else
+            {
+                if (!_craftAutoPaused) return;
+                _craftAutoPaused = false;
+
+                // Jangan pulihkan bila Pause Menu / Options masih aktif.
+                bool pauseMenuActive = _paused || (SteampunkGameFlowUI.Instance != null && SteampunkGameFlowUI.Instance.IsPaused);
+                if (pauseMenuActive)
+                    return;
+
+                Time.timeScale = 1f;
+            }
+        }
+
         public void ToggleCraftPanel()
         {
             if (craftPanel == null)
@@ -437,27 +597,10 @@ namespace CuriesCrucible.Gameplay
 
             craftPanel.SetActive(true);
 
-            RectTransform rt = craftPanel.GetComponent<RectTransform>();
-            if (rt != null)
-            {
-                rt.anchorMin = new Vector2(0.5f, 0.5f);
-                rt.anchorMax = new Vector2(0.5f, 0.5f);
-                rt.pivot = new Vector2(0.5f, 0.5f);
-                rt.anchoredPosition = Vector2.zero;
-                rt.sizeDelta = new Vector2(800f, 520f);
-                rt.localScale = Vector3.one;
-            }
-
-            // Pastikan seluruh subpanel utama di dalamnya aktif
-            for (int i = 0; i < craftPanel.transform.childCount; i++)
-            {
-                craftPanel.transform.GetChild(i).gameObject.SetActive(true);
-            }
-
-            craftPanel.transform.SetAsLastSibling();
             WireCraftPanel();
             ApplyAllPotionSprites();
             RefreshCraftPanel();
+            SetCraftAutoPause(true);
         }
 
         public void OpenCraftPanel()
@@ -470,41 +613,47 @@ namespace CuriesCrucible.Gameplay
             if (craftPanel != null)
             {
                 craftPanel.SetActive(true);
-                RectTransform rt = craftPanel.GetComponent<RectTransform>();
-                if (rt != null)
-                {
-                    rt.anchorMin = new Vector2(0.5f, 0.5f);
-                    rt.anchorMax = new Vector2(0.5f, 0.5f);
-                    rt.pivot = new Vector2(0.5f, 0.5f);
-                    rt.anchoredPosition = Vector2.zero;
-                    rt.sizeDelta = new Vector2(800f, 520f);
-                    rt.localScale = Vector3.one;
-                }
-
-                for (int i = 0; i < craftPanel.transform.childCount; i++)
-                {
-                    craftPanel.transform.GetChild(i).gameObject.SetActive(true);
-                }
-
-                craftPanel.transform.SetAsLastSibling();
                 WireCraftPanel();
                 ApplyAllPotionSprites();
                 RefreshCraftPanel();
+                SetCraftAutoPause(true);
             }
         }
 
         public void CloseCraftPanel()
         {
+            // Cegah softlock jika pemain tidak sengaja menutup Craft_panel selama tutorial Step 5-6 berlangsung.
+            if (PrologueTutorialManager.IsCraftPanelLockedByTutorial())
+                return;
+
             if (craftPanel != null)
                 craftPanel.SetActive(false);
 
-            // Laci resep selalu ikut kembali ke posisi tertutup (sinkron, tanpa coroutine).
+            SetCraftAutoPause(false);
+
             _recipeDrawerOpen = false;
-            if (_recipeDrawer != null)
+            if (recipeDrawerRoot != null)
             {
-                Vector2 closedPos = _recipeDrawer.anchoredPosition;
-                closedPos.x = _recipeDrawerClosedX;
-                _recipeDrawer.anchoredPosition = closedPos;
+                RectTransform drawerRt = recipeDrawerRoot.GetComponent<RectTransform>();
+                if (drawerRt != null)
+                {
+                    float oldX = drawerRt.anchoredPosition.x;
+                    Vector2 pos = drawerRt.anchoredPosition;
+                    pos.x = drawerClosedPosX;
+                    drawerRt.anchoredPosition = pos;
+
+                    // Ikut geser tombol tab sebesar selisih perpindahan laci
+                    if (recipeDrawerTabButton != null)
+                    {
+                        RectTransform tabRt = recipeDrawerTabButton.GetComponent<RectTransform>();
+                        if (tabRt != null)
+                        {
+                            Vector2 tabPos = tabRt.anchoredPosition;
+                            tabPos.x += (pos.x - oldX);
+                            tabRt.anchoredPosition = tabPos;
+                        }
+                    }
+                }
             }
             RefreshRecipeDrawerTab();
         }
@@ -518,18 +667,20 @@ namespace CuriesCrucible.Gameplay
             PrologueTutorialManager ptm = PrologueTutorialManager.Instance ?? FindObjectOfType<PrologueTutorialManager>();
             if (ptm != null && ptm.CurrentState != PrologueState.Completed && ptm.CurrentState != PrologueState.NotStarted)
             {
+                GameAudioManager.Instance?.PlayTakeResultSFX();
                 ptm.ExecuteTutorialBrew();
                 return;
             }
 
-            if (alchemy.slot1Filled && alchemy.slot2Filled)
-            {
-                alchemy.Brew();
-            }
-            else
-            {
-                alchemy.BrewSelectedSlot();
-            }
+            // Kotak Hasil hanya bisa meracik bila kedua slot terisi DAN jeda pengukuran
+            // pH 1 detik sudah selesai (hasil sudah muncul).
+            if (!alchemy.slot1Filled || !alchemy.slot2Filled)
+                return;
+            if (_phMeasuring || !_phResultVisible)
+                return;
+
+            alchemy.Brew();
+            GameAudioManager.Instance?.PlayTakeResultSFX();
 
             RefreshCraftPanel();
             RefreshUI(true);
@@ -586,13 +737,17 @@ namespace CuriesCrucible.Gameplay
             if (rt != null && RectTransformUtility.RectangleContainsScreenPoint(rt, Input.mousePosition, null))
                 return true;
 
-            // Laci resep yang meluncur keluar ke kiri (di luar area panel utama).
-            RectTransform drawer = bridge._recipeDrawer;
+            // Laci resep (bila ada) — dicek dari referensi objek Scene Editor.
+            RectTransform drawer = bridge.recipeDrawerRoot != null
+                ? bridge.recipeDrawerRoot.GetComponent<RectTransform>()
+                : null;
             if (drawer != null && RectTransformUtility.RectangleContainsScreenPoint(drawer, Input.mousePosition, null))
                 return true;
 
             // Tab bookmark di tepi kiri Craft_panel.
             RectTransform tab = bridge._recipeDrawerTab;
+            if (tab == null && bridge.recipeDrawerTabButton != null)
+                tab = bridge.recipeDrawerTabButton.transform as RectTransform;
             if (tab != null && RectTransformUtility.RectangleContainsScreenPoint(tab, Input.mousePosition, null))
                 return true;
 
@@ -716,59 +871,70 @@ namespace CuriesCrucible.Gameplay
                     if (force || _lastIngredientStock[i] != stock)
                     {
                         _lastIngredientStock[i] = stock;
-                        string stockStr = stock + "x";
+                        string stockStr = string.Format(stockCountFormat, stock);
                         if (stockDisplayTexts != null && i < stockDisplayTexts.Length && stockDisplayTexts[i] != null)
                             SetText(stockDisplayTexts[i], stockStr);
                     }
                 }
             }
 
-            // 3. Hotbar: 6 Slot Tetap Ramuan
+            // 3. Hotbar: 6 Slot Dinamis Ramuan (Minecraft Style)
             if (alchemy != null)
             {
-                alchemy.EnsurePotionStock();
+                alchemy.EnsureHotbarSlots();
                 int currentSelected = alchemy.selectedSlotIndex;
                 bool selectedChanged = force || (_lastSelectedSlot != currentSelected);
 
                 for (int i = 0; i < 6; i++)
                 {
-                    int stock = (alchemy.potionStock != null && i < alchemy.potionStock.Length) ? alchemy.potionStock[i] : 0;
-                    bool stockChanged = force || (_lastPotionStock[i] != stock);
-                    bool hasSourceSprite = HotbarHasSourceSprite(i);
+                    HotbarSlot slot = alchemy.GetSlot(i);
+                    int stock = (slot != null && !slot.IsEmpty) ? slot.count : 0;
+                    PotionType pType = (slot != null && !slot.IsEmpty) ? slot.potionType : (PotionType)(-1);
 
-                    if (stockChanged)
+                    bool slotChanged = force || (_lastPotionStock[i] != stock) || (_lastSlotType[i] != (int)pType);
+
+                    if (slotChanged)
                     {
                         _lastPotionStock[i] = stock;
+                        _lastSlotType[i] = (int)pType;
 
-                        // Badge jumlah ("0x", "1x", "2x")
+                        // Badge jumlah stok
                         if (hotbarCountBadges != null && i < hotbarCountBadges.Length && hotbarCountBadges[i] != null)
                         {
-                            hotbarCountBadges[i].text = stock + "x";
-                            hotbarCountBadges[i].color = stock > 0 ? Color.white : new Color(0.7f, 0.7f, 0.7f, 0.85f);
-                        }
-                    }
-
-                    // Warna slot ramuan:
-                    //   - Bila PNG sumber tunggal sudah diisi, sprite yang menentukan warna
-                    //     (hanya diredupkan saat stok 0x, bukan diwarnai ulang).
-                    //   - Bila belum ada PNG, placeholder lama tetap memakai warna ramuan.
-                    if (hotbarIcons != null && i < hotbarIcons.Length && hotbarIcons[i] != null)
-                    {
-                        if (hasSourceSprite)
-                        {
-                            if (stockChanged) RefreshHotbarSourceTint(i, stock);
-                        }
-                        else if (stockChanged)
-                        {
-                            Color potionCol = AlchemyDatabase.PotionColor(AlchemyManager.FixedSlotPotions[i]);
-                            if (stock > 0)
+                            if (stock <= 0)
                             {
-                                hotbarIcons[i].color = potionCol;
+                                hotbarCountBadges[i].text = hideEmptyCountBadge ? "" : string.Format(stockCountFormat, 0);
+                                hotbarCountBadges[i].color = new Color(0.7f, 0.7f, 0.7f, 0.85f);
                             }
                             else
                             {
-                                // Redup jika belum ada stok
-                                hotbarIcons[i].color = new Color(potionCol.r * 0.45f, potionCol.g * 0.45f, potionCol.b * 0.45f, 0.65f);
+                                hotbarCountBadges[i].text = string.Format(stockCountFormat, stock);
+                                hotbarCountBadges[i].color = Color.white;
+                            }
+                        }
+
+                        // Tampilan child Image ikon botol di dalam slot
+                        if (hotbarIcons != null && i < hotbarIcons.Length && hotbarIcons[i] != null)
+                        {
+                            if (stock <= 0)
+                            {
+                                hotbarIcons[i].sprite = null;
+                                hotbarIcons[i].color = Color.clear; // transparan penuh
+                            }
+                            else
+                            {
+                                Sprite compSpr = SafeCompoundSprite((int)pType);
+                                if (compSpr != null)
+                                {
+                                    hotbarIcons[i].sprite = compSpr;
+                                    hotbarIcons[i].color = Color.white;
+                                    hotbarIcons[i].preserveAspect = true;
+                                }
+                                else
+                                {
+                                    hotbarIcons[i].sprite = null;
+                                    hotbarIcons[i].color = AlchemyDatabase.PotionColor(pType);
+                                }
                             }
                         }
                     }
@@ -778,13 +944,6 @@ namespace CuriesCrucible.Gameplay
                     {
                         bool isSel = (i == currentSelected);
                         hotbarSlotRoots[i].localScale = isSel ? Vector3.one * 1.15f : Vector3.one;
-
-                        // Tambahkan kecerahan jika terpilih (hanya untuk placeholder tanpa PNG)
-                        if (!hasSourceSprite && hotbarIcons != null && i < hotbarIcons.Length && hotbarIcons[i] != null && stock > 0)
-                        {
-                            Color potionCol = AlchemyDatabase.PotionColor(AlchemyManager.FixedSlotPotions[i]);
-                            hotbarIcons[i].color = isSel ? Color.Lerp(potionCol, Color.white, 0.35f) : potionCol;
-                        }
                     }
                 }
 
@@ -797,12 +956,20 @@ namespace CuriesCrucible.Gameplay
                 int s1 = alchemy.slot1Filled ? (int)alchemy.slot1 : -1;
                 int s2 = alchemy.slot2Filled ? (int)alchemy.slot2 : -1;
 
-                bool slotsChanged = force || s1 != _lastMixSlot1 || s2 != _lastMixSlot2;
+                bool actualChange = s1 != _lastMixSlot1 || s2 != _lastMixSlot2;
+
+                // Setiap kali isi slot1/slot2 benar-benar berubah → mulai / batalkan
+                // fase pengukuran jarum pH (1 detik). Tidak dipicu oleh force saja.
+                if (actualChange)
+                    OnCauldronContentsChanged(s1, s2);
+
+                bool slotsChanged = force || actualChange;
                 if (slotsChanged)
                 {
                     _lastMixSlot1 = s1;
                     _lastMixSlot2 = s2;
                     ApplySpritesToMixingTable();
+                    // (Tidak lagi memperbarui ikon anak Craft_panel saat runtime — desain dari Scene Editor.)
                 }
             }
         }
@@ -825,13 +992,10 @@ namespace CuriesCrucible.Gameplay
         {
             EnsureSpriteArrays();
 
+            // Hanya ikon di Bottom_panel (stok bahan) & Hotbar yang disinkronkan.
+            // Anak-anak Craft_panel/Recipe_Drawer TIDAK disentuh (desain 100% dari Scene Editor).
             ApplyBaseSpritesToHudStock();
-            ApplyBaseSpritesToIngredientCards();
-            ApplySpritesToRecipeCards();
-            ApplyCompoundSpritesToRecipeResults();
             ApplyCompoundSpritesToHotbar();
-            ApplySpritesToPhIndicators();
-            ApplySpritesToMixingTable();
         }
 
         /// <summary>
@@ -1038,13 +1202,7 @@ namespace CuriesCrucible.Gameplay
 
         void ApplyCompoundSpritesToHotbar()
         {
-            if (hotbarIcons == null) return;
-
-            for (int i = 0; i < 6 && i < hotbarIcons.Length; i++)
-            {
-                // Hanya sprite yang diubah; warna placeholder tanpa PNG diatur RefreshUI().
-                ApplyIconSprite(hotbarIcons[i], SafeCompoundSprite(i));
-            }
+            // Sinkronisasi ikon Hotbar sekarang ditangani secara dinamis dari status HotbarSlot di RefreshUI().
         }
 
         // --- Meja Racik (2 kotak bahan + pratinjau hasil, di atas BREW) ------
@@ -1073,7 +1231,6 @@ namespace CuriesCrucible.Gameplay
 
                     if (!filled)
                     {
-                        // Edit Mode tanpa AlchemyManager: jangan sembunyikan layout.
                         if (hasAlchemy) img.color = Color.clear;
                         continue;
                     }
@@ -1089,8 +1246,7 @@ namespace CuriesCrucible.Gameplay
                     }
                     else if (hasAlchemy)
                     {
-                        // Bahan terisi tetapi PNG belum ada → jangan tampilkan gambar lama.
-                        img.color = Color.clear;
+                        img.color = AlchemyDatabase.IngredientColor((IngredientType)ingId);
                     }
                 }
             }
@@ -1098,18 +1254,175 @@ namespace CuriesCrucible.Gameplay
             // 2. Kotak pratinjau hasil racikan.
             if (mixingResultIcon != null)
             {
-                Sprite resultSprite = null;
+                bool bothFilled = hasAlchemy && alchemy.slot1Filled && alchemy.slot2Filled;
 
-                if (hasAlchemy && alchemy.slot1Filled && alchemy.slot2Filled)
+                // Sembunyikan selama fase pengukuran (1 detik) atau saat belum lengkap.
+                if (!bothFilled || !_phResultVisible)
                 {
-                    int recipeIndex = ResolveMixingRecipeIndex();
-                    if (recipeIndex >= 0)
-                        resultSprite = SafeCompoundSprite(recipeIndex);
+                    mixingResultIcon.color = Color.clear;
+                    ApplyResultButtonInteractable(false);
+                    return;
                 }
 
-                // Sprite null → warna placeholder lama dibiarkan apa adanya.
-                ApplyIconSprite(mixingResultIcon, resultSprite);
+                ApplyResultButtonInteractable(true);
+
+                int recipeIndex = ResolveMixingRecipeIndex();
+                if (recipeIndex >= 0)
+                {
+                    Sprite resultSprite = SafeCompoundSprite(recipeIndex);
+                    if (resultSprite != null)
+                    {
+                        mixingResultIcon.sprite = resultSprite;
+                        mixingResultIcon.color = Color.white;
+                        mixingResultIcon.preserveAspect = true;
+                    }
+                    else
+                    {
+                        // Fallback warna ramuan jika PNG compoundPotionSprites belum diisi
+                        mixingResultIcon.color = AlchemyDatabase.PotionColor(AlchemyManager.FixedSlotPotions[recipeIndex]);
+                    }
+                }
+                else
+                {
+                    // Kombinasi tidak valid (mis. 2 bahan sama)
+                    mixingResultIcon.color = new Color(0.35f, 0.35f, 0.35f, 0.5f);
+                }
             }
+        }
+
+        // ------------------------------------------------------------------
+        // Indikator Jarum pH (Timer unscaledDeltaTime — Tanpa Coroutine)
+        // ------------------------------------------------------------------
+
+        /// <summary>
+        /// Dipanggil setiap kali isi slot1/slot2 berubah. Memulai fase pengukuran
+        /// 1 detik (jarum mencari-cari) bila ada bahan, atau mengembalikan jarum ke
+        /// netral (pH 7) dan menyembunyikan hasil bila kuali dikosongkan.
+        /// </summary>
+        void OnCauldronContentsChanged(int s1, int s2)
+        {
+            bool anyFilled = s1 != -1 || s2 != -1;
+
+            if (!anyFilled)
+            {
+                // Kuali dikosongkan: batalkan pengukuran, sembunyikan hasil, jarum netral.
+                _phMeasuring = false;
+                _phMeasureTimer = 0f;
+                _phResultVisible = false;
+                _phNeedleCurrentAngle = ComputePHNeedleAngle(AlchemyDatabase.NeutralPH);
+                ApplyResultButtonInteractable(false);
+                return;
+            }
+
+            // Ada bahan masuk (1 atau 2 slot): mulai fase mencari pH.
+            _phMeasuring = true;
+            _phMeasureTimer = 0f;
+            _phSearchPhase = 0f;
+            _phResultVisible = false;
+            ApplyResultButtonInteractable(false);
+        }
+
+        /// <summary>
+        /// Animasi jarum pH di Update(). Selama <see cref="phMeasureDelay"/> pertama,
+        /// jarum berosilasi mencari pH; setelah itu bergerak halus ke sudut pH target.
+        /// </summary>
+        void UpdatePHNeedle()
+        {
+            if (craftPHNeedle == null) return;
+
+            float dt = Time.unscaledDeltaTime;
+
+            if (_phMeasuring)
+            {
+                _phMeasureTimer += dt;
+                _phSearchPhase += dt * 9f;
+
+                // Osilasi halus di sekitar skala meteran (efek mencari-cari).
+                float centerAngle = ComputePHNeedleAngle(AlchemyDatabase.NeutralPH);
+                float amplitude = Mathf.Abs(phNeedleMinAngle - phNeedleMaxAngle) * 0.5f;
+                float searchAngle = centerAngle + Mathf.Sin(_phSearchPhase) * amplitude;
+
+                _phNeedleCurrentAngle = searchAngle;
+                ApplyPHNeedleAngle(searchAngle);
+
+                if (_phMeasureTimer >= phMeasureDelay)
+                {
+                    // Jeda selesai: kunci hasil & biarkan jarum bergerak ke pH target.
+                    _phMeasuring = false;
+                    _phResultVisible = true;
+                    ApplySpritesToMixingTable();
+                }
+
+                return;
+            }
+
+            // Bergerak halus menuju sudut pH target (atau netral saat kosong).
+            float targetPH = (alchemy != null) ? alchemy.CurrentPH : AlchemyDatabase.NeutralPH;
+            float targetAngle = ComputePHNeedleAngle(targetPH);
+            _phNeedleCurrentAngle = Mathf.LerpAngle(
+                _phNeedleCurrentAngle,
+                targetAngle,
+                1f - Mathf.Exp(-phNeedleSmoothSpeed * dt));
+
+            ApplyPHNeedleAngle(_phNeedleCurrentAngle);
+        }
+
+        /// <summary>
+        /// Petakan nilai pH (0..14) ke sudut Z jarum memakai 10 sudut titik tengah
+        /// tiap blok warna pada meteran (<see cref="phSegmentAngles"/>): blok 0 = Asam
+        /// (kiri) … blok 9 = Basa (kanan). Bila array kosong, fallback ke Lerp linear
+        /// min..max + offset kalibrasi.
+        /// </summary>
+        float ComputePHNeedleAngle(float ph)
+        {
+            int segments = (phSegmentAngles != null) ? phSegmentAngles.Length : 0;
+            if (segments > 0)
+            {
+                float t = Mathf.Clamp01(ph / 14f);
+                int index = Mathf.Clamp((int)(t * segments), 0, segments - 1);
+                return phSegmentAngles[index];
+            }
+
+            // Fallback: interpolasi linear lama (min..max + offset).
+            float tl = Mathf.Clamp01(ph / 14f);
+            return Mathf.Lerp(phNeedleMinAngle, phNeedleMaxAngle, tl) + phNeedleZeroOffset;
+        }
+
+        void ApplyPHNeedleAngle(float angleZ)
+        {
+            craftPHNeedle.localEulerAngles = new Vector3(0f, 0f, angleZ);
+        }
+
+        /// <summary>Aktif/nonaktifkan tombol kotak Hasil sesuai status hasil.</summary>
+        void ApplyResultButtonInteractable(bool interactable)
+        {
+            if (_craftResultButton != null)
+                _craftResultButton.interactable = interactable;
+        }
+
+        /// <summary>
+        /// Pasang komponen <see cref="Button"/> pada kotak Hasil (Image) dan hubungkan
+        /// onClick ke <see cref="DoBrewFromCauldron"/>. Bila kotak Hasil tidak punya Image,
+        /// fallback memakai <see cref="mixingResultIcon"/>.
+        /// </summary>
+        void WireResultBoxButton(Transform hashasil)
+        {
+            Image targetImage = craftResultImage;
+            if (targetImage == null && hashasil != null)
+                targetImage = hashasil.GetComponent<Image>();
+            if (targetImage == null)
+                targetImage = mixingResultIcon;
+            if (targetImage == null)
+                return;
+
+            targetImage.raycastTarget = true;
+
+            _craftResultButton = targetImage.GetComponent<Button>();
+            if (_craftResultButton == null)
+                _craftResultButton = targetImage.gameObject.AddComponent<Button>();
+            _craftResultButton.targetGraphic = targetImage;
+            _craftResultButton.onClick.RemoveAllListeners();
+            _craftResultButton.onClick.AddListener(DoBrewFromCauldron);
         }
 
         /// <summary>
@@ -1175,10 +1488,15 @@ namespace CuriesCrucible.Gameplay
             return basePotionSprites[index];
         }
 
-        Sprite SafeCompoundSprite(int index)
+        public Sprite SafeCompoundSprite(int index)
         {
             if (compoundPotionSprites == null || index < 0 || index >= compoundPotionSprites.Length) return null;
             return compoundPotionSprites[index];
+        }
+
+        public Sprite GetCompoundSprite(PotionType type)
+        {
+            return SafeCompoundSprite((int)type);
         }
 
         /// <summary>true bila slot hotbar ini sudah memakai PNG campuran dari sumber tunggal.</summary>
@@ -1224,26 +1542,13 @@ namespace CuriesCrucible.Gameplay
         // Auto-Wire
         // ------------------------------------------------------------------
 
+        /// <summary>
+        /// AutoWire dikosongkan agar tidak mencari child otomatis atau menimpa referensi manual di Inspector.
+        /// </summary>
+        [System.Obsolete("AutoWire dinonaktifkan demi menjaga susunan manual di Inspector.")]
         public void AutoWire()
         {
-            if (canvas == null) canvas = GetComponent<Canvas>() ?? FindObjectOfType<Canvas>();
-            if (canvas == null) return;
-
-            Transform root = canvas.transform;
-
-            if (bottomPanel == null) bottomPanel = FindByName(root, "Bottom_panel");
-            if (topPanel == null) topPanel = FindByName(root, "Top_panel");
-            if (craftPanel == null) craftPanel = FindByName(root, "Craft_panel");
-            if (hotbarRoot == null) hotbarRoot = FindByName(root, "Hotbar");
-            if (optionsPanel == null) optionsPanel = FindByName(root, "Opsi", "Options", "Settings");
-            if (pauseMenu == null) pauseMenu = FindByName(root, "Pause Menu", "Pause", "PauseMenu");
-
-            WireIngredients();
-            WireHotbar();
-            WireTop();
-            WireModal();
-            WireAudio();
-            WireCraftPanel();
+            // Dikosongkan sesuai aturan struktur UI manual Inspector.
         }
 
         void WireIngredients()
@@ -1303,177 +1608,53 @@ namespace CuriesCrucible.Gameplay
             }
         }
 
-        void WireHotbar()
+        /// <summary>
+        /// Mengaitkan listener interaksi klik dan drag & drop pada slot Hotbar
+        /// sesuai susunan manual di Inspector tanpa mencari atau membuat GameObject baru.
+        /// </summary>
+        public void BindHotbarInteractions()
         {
-            if (hotbarRoot == null)
+            if (canvas == null) canvas = GetComponent<Canvas>() ?? FindObjectOfType<Canvas>();
+
+            if (hotbarSlotRoots != null)
             {
-                Transform root = canvas != null ? canvas.transform : transform.root;
-                hotbarRoot = FindByName(root, "Hotbar");
-            }
-            if (hotbarRoot == null) return;
-
-            // 1. Cari 6 slot Image (Image (1) s/d Image (6))
-            List<RectTransform> slotRects = new List<RectTransform>();
-            for (int i = 0; i < hotbarRoot.transform.childCount; i++)
-            {
-                Transform child = hotbarRoot.transform.GetChild(i);
-                if (child.name.StartsWith("Image"))
+                for (int i = 0; i < hotbarSlotRoots.Length; i++)
                 {
-                    RectTransform rt = child as RectTransform;
-                    if (rt != null)
-                        slotRects.Add(rt);
-                }
-            }
-
-            // Urutkan dari kiri ke kanan berdasarkan posisi X
-            slotRects.Sort((a, b) => a.anchoredPosition.x.CompareTo(b.anchoredPosition.x));
-
-            for (int i = 0; i < slotRects.Count && i < 6; i++)
-            {
-                RectTransform rt = slotRects[i];
-                hotbarSlotRoots[i] = rt;
-
-                Image img = rt.GetComponent<Image>();
-                if (img == null) img = rt.gameObject.AddComponent<Image>();
-                img.raycastTarget = true;
-                hotbarIcons[i] = img;
-
-                Button btn = rt.GetComponent<Button>();
-                if (btn == null) btn = rt.gameObject.AddComponent<Button>();
-                btn.targetGraphic = img;
-                btn.interactable = true;
-                hotbarButtons[i] = btn;
-
-                // Wire click listener
-                int slotIndex = i;
-                btn.onClick.RemoveAllListeners();
-                btn.onClick.AddListener(() => SelectSlot(slotIndex));
-
-                // 2. Label Shortcut Keyboard (1–6) di bagian tengah atas slot
-                Transform keyLabelTrans = rt.Find("Key_Label");
-                if (keyLabelTrans != null && !(keyLabelTrans is RectTransform))
-                {
-                    if (Application.isPlaying) Destroy(keyLabelTrans.gameObject);
-                    else DestroyImmediate(keyLabelTrans.gameObject);
-                    keyLabelTrans = null;
-                }
-
-                if (keyLabelTrans == null)
-                {
-                    GameObject go = new GameObject("Key_Label", typeof(RectTransform), typeof(CanvasRenderer));
-                    go.layer = 5;
-                    go.transform.SetParent(rt, false);
-                    keyLabelTrans = go.transform;
-                }
-
-                RectTransform keyRt = (RectTransform)keyLabelTrans;
-                keyRt.anchorMin = new Vector2(0.5f, 1f);
-                keyRt.anchorMax = new Vector2(0.5f, 1f);
-                keyRt.pivot = new Vector2(0.5f, 1f);
-                keyRt.anchoredPosition = new Vector2(0f, -4f);
-                keyRt.sizeDelta = new Vector2(30f, 20f);
-                keyRt.localScale = Vector3.one;
-
-                TMPro.TextMeshProUGUI keyText = UITextUtil.EnsureText(keyLabelTrans.gameObject, 15f);
-                keyText.text = (i + 1).ToString();
-                keyText.fontSize = 15f;
-                keyText.fontStyle = TMPro.FontStyles.Bold;
-                keyText.alignment = TMPro.TextAlignmentOptions.Center;
-                keyText.color = new Color(1f, 0.88f, 0.45f, 1f); // Kuningan terang
-                keyText.enableWordWrapping = false;
-                keyText.overflowMode = TMPro.TextOverflowModes.Overflow;
-                keyText.raycastTarget = false;
-                hotbarKeyLabels[i] = keyText;
-
-                var keyOutline = keyLabelTrans.GetComponent<Outline>() ?? keyLabelTrans.gameObject.AddComponent<Outline>();
-                keyOutline.effectColor = new Color(0f, 0f, 0f, 0.85f);
-                keyOutline.effectDistance = new Vector2(1f, -1f);
-
-                // 3. Badge Jumlah Ramuan ("0x", "1x") di pojok samping/kanan bawah
-                Transform badgeTrans = rt.Find("Count_Badge");
-                if (badgeTrans != null && !(badgeTrans is RectTransform))
-                {
-                    if (Application.isPlaying) Destroy(badgeTrans.gameObject);
-                    else DestroyImmediate(badgeTrans.gameObject);
-                    badgeTrans = null;
-                }
-
-                if (badgeTrans == null)
-                {
-                    GameObject go = new GameObject("Count_Badge", typeof(RectTransform), typeof(CanvasRenderer));
-                    go.layer = 5;
-                    go.transform.SetParent(rt, false);
-                    badgeTrans = go.transform;
-                }
-
-                RectTransform badgeRt = (RectTransform)badgeTrans;
-                badgeRt.anchorMin = new Vector2(1f, 0f);
-                badgeRt.anchorMax = new Vector2(1f, 0f);
-                badgeRt.pivot = new Vector2(1f, 0f);
-                badgeRt.anchoredPosition = new Vector2(-4f, 4f);
-                badgeRt.sizeDelta = new Vector2(40f, 22f);
-                badgeRt.localScale = Vector3.one;
-
-                TMPro.TextMeshProUGUI badgeText = UITextUtil.EnsureText(badgeTrans.gameObject, 14f);
-                badgeText.text = "0x";
-                badgeText.fontSize = 14f;
-                badgeText.fontStyle = TMPro.FontStyles.Bold;
-                badgeText.alignment = TMPro.TextAlignmentOptions.MidlineRight;
-                badgeText.color = Color.white;
-                badgeText.enableWordWrapping = false;
-                badgeText.overflowMode = TMPro.TextOverflowModes.Overflow;
-                badgeText.raycastTarget = false;
-                hotbarCountBadges[i] = badgeText;
-
-                var badgeOutline = badgeTrans.GetComponent<Outline>() ?? badgeTrans.gameObject.AddComponent<Outline>();
-                badgeOutline.effectColor = new Color(0f, 0f, 0f, 0.9f);
-                badgeOutline.effectDistance = new Vector2(1f, -1f);
-            }
-
-            // Pastikan click listener untuk seluruh slot button terhubung
-            for (int i = 0; i < 6; i++)
-            {
-                if (hotbarButtons != null && i < hotbarButtons.Length && hotbarButtons[i] != null)
-                {
-                    int slotIndex = i;
-                    hotbarButtons[i].onClick.RemoveAllListeners();
-                    hotbarButtons[i].onClick.AddListener(() => SelectSlot(slotIndex));
-                }
-            }
-
-            // 4. Tombol lingkaran tengah Hotbar (Hotbar -> Button) untuk membuka/menutup Craft_panel
-            if (centerBrewButton == null && hotbarRoot != null)
-            {
-                Button[] allHotbarBtns = hotbarRoot.GetComponentsInChildren<Button>(true);
-                for (int i = 0; i < allHotbarBtns.Length; i++)
-                {
-                    if (allHotbarBtns[i].gameObject.name.Equals("Button"))
+                    RectTransform slotRt = hotbarSlotRoots[i];
+                    if (slotRt != null)
                     {
-                        centerBrewButton = allHotbarBtns[i];
-                        break;
+                        HotbarSlotDraggable draggable = slotRt.GetComponent<HotbarSlotDraggable>();
+                        if (draggable == null) draggable = slotRt.gameObject.AddComponent<HotbarSlotDraggable>();
+                        draggable.Configure(i, slotRt, canvas);
+                    }
+                }
+            }
+
+            if (hotbarButtons != null)
+            {
+                for (int i = 0; i < hotbarButtons.Length; i++)
+                {
+                    Button btn = hotbarButtons[i];
+                    if (btn != null)
+                    {
+                        int slotIndex = i;
+                        btn.onClick.RemoveAllListeners();
+                        btn.onClick.AddListener(() => SelectSlot(slotIndex));
                     }
                 }
             }
 
             if (centerBrewButton != null)
             {
-                Image btnImg = centerBrewButton.GetComponent<Image>();
-                if (btnImg != null)
-                {
-                    btnImg.raycastTarget = true;
-                    centerBrewButton.targetGraphic = btnImg;
-                }
-
-                Graphic[] childGraphics = centerBrewButton.GetComponentsInChildren<Graphic>(true);
-                for (int i = 0; i < childGraphics.Length; i++)
-                {
-                    if (childGraphics[i].gameObject != centerBrewButton.gameObject)
-                        childGraphics[i].raycastTarget = false;
-                }
-
                 centerBrewButton.onClick.RemoveAllListeners();
                 centerBrewButton.onClick.AddListener(ToggleCraftPanel);
             }
+        }
+
+        [System.Obsolete("Gunakan BindHotbarInteractions().")]
+        public void WireHotbar()
+        {
+            BindHotbarInteractions();
         }
 
         void WireTop()
@@ -1482,7 +1663,6 @@ namespace CuriesCrucible.Gameplay
 
             if (towerHpText == null) towerHpText = FindTextComponentIn(topPanel, "HP", "Health", "Darah", "Tower");
             if (waveText == null) waveText = FindTextComponentIn(topPanel, "Wave", "Gelombang");
-            if (recipeButton == null) recipeButton = FindButton(topPanel.transform, "Recipe", "Resep", "Guide", "Panduan");
 
             if (pauseOpenButton == null)
             {
@@ -1514,11 +1694,14 @@ namespace CuriesCrucible.Gameplay
                 }
             }
 
-            Transform optScope = optionsPanel != null ? optionsPanel.transform : transform.root;
-            if (optionsCloseButton == null) optionsCloseButton = FindButton(optScope, "Close", "close", "Tutup", "X");
+            if (optionsPanel != null)
+            {
+                Transform optScope = optionsPanel.transform;
+                if (optionsCloseButton == null) optionsCloseButton = FindButton(optScope, "Close", "close", "Tutup", "X");
 
-            if (musicSlider == null) musicSlider = FindSlider(optScope, "Music", "Musik", "BGM");
-            if (sfxSlider == null) sfxSlider = FindSlider(optScope, "SFX", "Sound", "Suara", "Effect");
+                if (musicSlider == null) musicSlider = FindSlider(optScope, "Music", "Musik", "BGM");
+                if (sfxSlider == null) sfxSlider = FindSlider(optScope, "SFX", "Sound", "Suara", "Effect");
+            }
         }
 
         void WireCraftPanel()
@@ -1547,16 +1730,13 @@ namespace CuriesCrucible.Gameplay
             Transform craftSub = cTrans.Find("Craft");
             if (craftSub != null)
             {
-                // Tombol Simpan (Brew)
+                // Tombol Simpan DIHAPUS dari UI — peracikan kini lewat klik kotak Hasil.
+                // Sembunyikan objek Simpan bila masih ada di scene.
                 Transform simpanTrans = craftSub.Find("Simpan");
                 if (simpanTrans != null)
-                    craftBrewButton = simpanTrans.GetComponent<Button>() ?? simpanTrans.GetComponentInChildren<Button>(true);
-                if (craftBrewButton == null)
-                    craftBrewButton = FindButton(craftSub, "Simpan", "simpan", "Brew", "Racik", "Craft");
-                if (craftBrewButton != null)
                 {
-                    craftBrewButton.onClick.RemoveAllListeners();
-                    craftBrewButton.onClick.AddListener(DoBrewFromCauldron);
+                    craftBrewButton = simpanTrans.GetComponent<Button>() ?? simpanTrans.GetComponentInChildren<Button>(true);
+                    simpanTrans.gameObject.SetActive(false);
                 }
 
                 // Tombol Clear / Ulang
@@ -1612,26 +1792,67 @@ namespace CuriesCrucible.Gameplay
                     drag2.rootCanvas = canvas;
                 }
 
-                // Hasil
+                // Hasil — jadikan kotak hasil bisa diklik (pengganti tombol Simpan).
                 Transform h = craftSub.Find("Hasil");
                 if (h != null)
                     craftResultImage = h.GetComponent<Image>();
 
+                WireResultBoxButton(h);
+
                 // ph
                 Transform phTrans = craftSub.Find("ph");
                 if (phTrans != null)
+                {
                     craftPHText = FindTextComponentIn(phTrans.gameObject);
+
+                    // Auto-assign jarum "Garis" bila belum diisi di Inspector.
+                    if (craftPHNeedle == null)
+                    {
+                        Transform garis = phTrans.Find("Garis");
+                        if (garis != null) craftPHNeedle = garis as RectTransform;
+                    }
+                }
             }
 
-            // Subpanel Kiri: Panel Stok 4 Bahan Dasar (Scrollable ke Bawah)
-            Transform leftSub = cTrans.Find("Resep") ?? cTrans.Find("Bahan_Scroll");
-            if (leftSub != null)
+            // Tombol tab laci resep (bila di-assign di Inspector) — buka/tutup via SetActive.
+            if (recipeDrawerTabButton != null)
             {
-                SetupCraftIngredientsScroll(leftSub);
+                recipeDrawerTabButton.onClick.RemoveAllListeners();
+                recipeDrawerTabButton.onClick.AddListener(ToggleRecipeDrawer);
             }
+            if (craftRt != null && TryAdoptExistingDrawer(craftRt))
+            {
+                SyncRecipeDrawerFromConfig();
+            }
+            Transform resepSub = cTrans.Find("Resep");
+            if (resepSub != null)
+            {
+                Transform contentSub = resepSub.Find("Content");
+                if (contentSub != null)
+                {
+                    for (int i = 0; i < 4; i++)
+                    {
+                        IngredientType ingType = (IngredientType)i;
+                        Transform cardT = contentSub.Find("Card_" + ingType);
+                        if (cardT == null) continue;
 
-            // Laci Buku Resep Geser menempel di sisi kiri Craft_panel.
-            BuildRecipeDrawer(craftRt);
+                        Transform iconT = cardT.Find("Icon_Box");
+                        if (iconT == null) continue;
+
+                        Image iconImg = iconT.GetComponent<Image>();
+                        if (iconImg != null) iconImg.raycastTarget = true;
+
+                        CraftIngredientDraggable drag = iconT.GetComponent<CraftIngredientDraggable>()
+                            ?? iconT.gameObject.AddComponent<CraftIngredientDraggable>();
+                        drag.source = CraftDragSource.Stock;
+                        drag.ingredientType = ingType;
+                        drag.craftPanelRect = craftRt;
+                        drag.rootCanvas = canvas;
+                        if (craftStockDraggables != null && i < craftStockDraggables.Length)
+                            craftStockDraggables[i] = drag;
+                    }
+                }
+            }
         }
 
         void SetupCraftIngredientsScroll(Transform leftRoot)
@@ -1830,7 +2051,7 @@ namespace CuriesCrucible.Gameplay
                 btRt.offsetMax = Vector2.zero;
 
                 TMPro.TextMeshProUGUI badgeText = UITextUtil.EnsureText(badgeTextTrans.gameObject, 12f);
-                badgeText.text = "0x";
+                badgeText.text = string.Format(stockCountFormat, 0);
                 badgeText.fontSize = 12f;
                 badgeText.fontStyle = TMPro.FontStyles.Bold;
                 badgeText.alignment = TMPro.TextAlignmentOptions.Center;
@@ -1934,13 +2155,46 @@ namespace CuriesCrucible.Gameplay
         }
 
         /// <summary>Buka / tutup laci resep (tab bookmark atau shortcut R saat crafting).</summary>
-        public void ToggleRecipeDrawer()
+        void UpdateRecipeDrawerSlide()
         {
-            if (craftPanel == null || !craftPanel.activeSelf)
+            if (recipeDrawerRoot == null)
                 return;
 
-            if (!_recipeDrawerBuilt)
-                BuildRecipeDrawer(craftPanel.GetComponent<RectTransform>());
+            RectTransform drawerRt = recipeDrawerRoot.GetComponent<RectTransform>();
+            if (drawerRt == null)
+                return;
+
+            float targetX = _recipeDrawerOpen ? drawerOpenPosX : drawerClosedPosX;
+            Vector2 pos = drawerRt.anchoredPosition;
+            float oldX = pos.x;
+
+            pos.x = Mathf.Lerp(pos.x, targetX, drawerSlideSpeed * Time.unscaledDeltaTime);
+            if (Mathf.Abs(pos.x - targetX) < 0.25f)
+                pos.x = targetX;
+            drawerRt.anchoredPosition = pos;
+
+            // Tombol tab ikut bergeser persis sebesar selisih (pos.x - oldX)
+            float deltaX = pos.x - oldX;
+            if (Mathf.Abs(deltaX) > 0.0001f && recipeDrawerTabButton != null)
+            {
+                RectTransform tabRt = recipeDrawerTabButton.GetComponent<RectTransform>();
+                if (tabRt != null)
+                {
+                    Vector2 tabPos = tabRt.anchoredPosition;
+                    tabPos.x += deltaX;
+                    tabRt.anchoredPosition = tabPos;
+                }
+            }
+        }
+
+        /// <summary>Buka / tutup laci resep (tab bookmark atau shortcut R saat crafting).</summary>
+        public void ToggleRecipeDrawer()
+        {
+            if (recipeDrawerRoot == null)
+                return;
+
+            if (!recipeDrawerRoot.activeSelf)
+                recipeDrawerRoot.SetActive(true);
 
             _recipeDrawerOpen = !_recipeDrawerOpen;
             RefreshRecipeDrawerTab();
@@ -1948,11 +2202,11 @@ namespace CuriesCrucible.Gameplay
 
         public void OpenRecipeDrawer()
         {
-            if (craftPanel == null || !craftPanel.activeSelf)
+            if (recipeDrawerRoot == null)
                 return;
 
-            if (!_recipeDrawerBuilt)
-                BuildRecipeDrawer(craftPanel.GetComponent<RectTransform>());
+            if (!recipeDrawerRoot.activeSelf)
+                recipeDrawerRoot.SetActive(true);
 
             _recipeDrawerOpen = true;
             RefreshRecipeDrawerTab();
@@ -1960,11 +2214,8 @@ namespace CuriesCrucible.Gameplay
 
         public void CloseRecipeDrawer()
         {
-            if (_recipeDrawerOpen)
-            {
-                _recipeDrawerOpen = false;
-                RefreshRecipeDrawerTab();
-            }
+            _recipeDrawerOpen = false;
+            RefreshRecipeDrawerTab();
         }
 
         /// <summary>
@@ -1995,12 +2246,12 @@ namespace CuriesCrucible.Gameplay
 
             string[] targets =
             {
-                "Efektif: Zombie Api",
-                "Efektif: Zombie Besi",
-                "Efektif: Zombie Asam",
-                "Efektif: Zombie Besi",
-                "Efektif: Zombie Basa",
-                "Efektif: Zombie Asam"
+                "",
+                "",
+                "",
+                "",
+                "",
+                ""
             };
 
             var cards = new RecipeCardData[6];
@@ -2193,7 +2444,7 @@ namespace CuriesCrucible.Gameplay
             if (hotbarRoot == null)
                 return;
 
-            WireHotbar();
+            BindHotbarInteractions();
         }
 
         void RefreshRecipeDrawerTab()
@@ -2201,7 +2452,7 @@ namespace CuriesCrucible.Gameplay
             if (_recipeDrawerTabLabel == null)
                 return;
 
-            string arrow = _recipeDrawerOpen ? ">" : "<";
+            string arrow = _recipeDrawerOpen ? drawerTabArrowOpen : drawerTabArrowClose;
             string format = drawerStyle != null && !string.IsNullOrEmpty(drawerStyle.bookmarkTabLabelFormat)
                 ? drawerStyle.bookmarkTabLabelFormat
                 : "RESEP\n{0}";
@@ -2605,9 +2856,12 @@ namespace CuriesCrucible.Gameplay
             Transform card = _recipeCardFrames[i].transform;
             RecipeCardData data = recipeCards[i];
 
+            PotionType potionType = AlchemyManager.FixedSlotPotions[i];
+            string autoTargetText = AlchemyDatabase.FormatRecipeTargetRichText(potionType, data.effectiveTargetText);
+
             ApplyText(card, "Title", data.recipeTitle, drawerTitleFontSize, data.titleColor);
             ApplyText(card, "Description", data.scientificDescription, drawerDescriptionFontSize, data.descriptionColor);
-            ApplyText(card, "Target", data.effectiveTargetText, drawerTargetFontSize, data.targetColor);
+            ApplyText(card, "Target", autoTargetText, drawerTargetFontSize, Color.white);
             ApplyText(card, "Arrow", data.arrowText, drawerFormulaGlyphFontSize, new Color(0.95f, 0.92f, 0.86f, 1f));
             ApplyText(card, "Plus", data.plusText, drawerFormulaGlyphFontSize, new Color(0.95f, 0.92f, 0.86f, 1f));
         }
@@ -2781,100 +3035,24 @@ namespace CuriesCrucible.Gameplay
             if (craftPanel == null || !craftPanel.activeSelf || alchemy == null)
                 return;
 
-            // 1. Refresh 4 Kartu Stok Bahan Dasar di sisi kiri
-            if (craftStockBadgeTexts != null)
+            // Hanya memperbarui teks (badge stok & nilai pH).
+            // Anak-anak Craft_panel (ikon/slot/warna Image) TIDAK diubah saat runtime —
+            // seluruh desain visual berasal dari Scene Editor.
+            if (craftStockBadgeTexts != null && alchemy.ingredientStock != null)
             {
                 for (int i = 0; i < 4; i++)
                 {
-                    int stock = (alchemy.ingredientStock != null && i < alchemy.ingredientStock.Length) ? alchemy.ingredientStock[i] : 0;
+                    int stock = (i < alchemy.ingredientStock.Length) ? alchemy.ingredientStock[i] : 0;
                     if (craftStockBadgeTexts[i] != null)
-                    {
-                        craftStockBadgeTexts[i].text = stock + "x";
-                        craftStockBadgeTexts[i].color = stock > 0 ? Color.white : new Color(0.6f, 0.6f, 0.6f, 0.8f);
-                    }
-
-                    if (craftStockIconImages[i] != null)
-                    {
-                        // Bila PNG sumber tunggal sudah diisi: jangan recolor (warna PNG asli
-                        // dipertahankan, hanya diredupkan saat stok 0).
-                        if (SafeBaseSprite(i) != null)
-                        {
-                            float dim = stock > 0 ? 1f : 0.5f;
-                            craftStockIconImages[i].color = new Color(dim, dim, dim, 1f);
-                        }
-                        else
-                        {
-                            Color baseColor = AlchemyDatabase.IngredientColor((IngredientType)i);
-                            if (stock > 0)
-                            {
-                                craftStockIconImages[i].color = baseColor;
-                            }
-                            else
-                            {
-                                // Redup jika stok habis
-                                craftStockIconImages[i].color = new Color(baseColor.r * 0.45f, baseColor.g * 0.45f, baseColor.b * 0.45f, 0.45f);
-                            }
-                        }
-                    }
+                        craftStockBadgeTexts[i].text = string.Format(stockCountFormat, stock);
                 }
             }
 
-            // 2. Refresh Slot 1 di Kuali
-            if (craftSlot1Image != null)
-            {
-                if (alchemy.slot1Filled)
-                {
-                    craftSlot1Image.color = AlchemyDatabase.IngredientColor(alchemy.slot1);
-                }
-                else
-                {
-                    craftSlot1Image.color = new Color(0.35f, 0.35f, 0.35f, 0.45f);
-                }
-            }
-
-            // 3. Refresh Slot 2 di Kuali
-            if (craftSlot2Image != null)
-            {
-                if (alchemy.slot2Filled)
-                {
-                    craftSlot2Image.color = AlchemyDatabase.IngredientColor(alchemy.slot2);
-                }
-                else
-                {
-                    craftSlot2Image.color = new Color(0.35f, 0.35f, 0.35f, 0.45f);
-                }
-            }
-
-            // 4. Refresh Preview Hasil Ramuan
-            if (craftResultImage != null)
-            {
-                if (alchemy.slot1Filled && alchemy.slot2Filled)
-                {
-                    PotionRecipeSO rec = alchemy.FindRecipe(alchemy.slot1, alchemy.slot2, alchemy.CurrentPH);
-                    if (rec != null)
-                    {
-                        craftResultImage.color = AlchemyDatabase.PotionColor(rec.potionType);
-                    }
-                    else
-                    {
-                        craftResultImage.color = new Color(0.5f, 0.2f, 0.2f, 0.6f);
-                    }
-                }
-                else
-                {
-                    craftResultImage.color = new Color(0.25f, 0.25f, 0.25f, 0.35f);
-                }
-            }
-
-            // 5. Refresh Angka pH
             if (craftPHText != null)
             {
                 SetText(craftPHText, "pH: " + alchemy.CurrentPH.ToString("0.0"));
             }
-
-            // 6. Meja Racik (2 bahan + pratinjau hasil) & ikon panel pH
             ApplySpritesToMixingTable();
-            ApplySpritesToPhIndicators();
         }
 
         void WireAudio()
@@ -2914,11 +3092,6 @@ namespace CuriesCrucible.Gameplay
                 optionsCloseButton.onClick.RemoveAllListeners();
                 optionsCloseButton.onClick.AddListener(CloseOptions);
             }
-            if (recipeButton != null)
-            {
-                recipeButton.onClick.RemoveAllListeners();
-                recipeButton.onClick.AddListener(ToggleRecipe);
-            }
             if (pauseOpenButton != null)
             {
                 pauseOpenButton.onClick.RemoveAllListeners();
@@ -2946,18 +3119,26 @@ namespace CuriesCrucible.Gameplay
 
         void LoadAudioPrefs()
         {
-            _musicVolume = PlayerPrefs.GetFloat(PrefMusic, 1f);
-            _sfxVolume = PlayerPrefs.GetFloat(PrefSfx, 1f);
+            if (GameAudioManager.Instance != null)
+            {
+                _musicVolume = GameAudioManager.Instance.bgmVolume;
+                _sfxVolume = GameAudioManager.Instance.sfxVolume;
+            }
+            else
+            {
+                _musicVolume = PlayerPrefs.GetFloat(PrefMusic, 1f);
+                _sfxVolume = PlayerPrefs.GetFloat(PrefSfx, 1f);
+            }
 
             if (musicSlider != null)
             {
                 musicSlider.minValue = 0f; musicSlider.maxValue = 1f;
-                musicSlider.value = _musicVolume;
+                musicSlider.SetValueWithoutNotify(_musicVolume);
             }
             if (sfxSlider != null)
             {
                 sfxSlider.minValue = 0f; sfxSlider.maxValue = 1f;
-                sfxSlider.value = _sfxVolume;
+                sfxSlider.SetValueWithoutNotify(_sfxVolume);
             }
 
             ApplyAudio();
@@ -2972,14 +3153,20 @@ namespace CuriesCrucible.Gameplay
         void OnMusicChanged(float v)
         {
             _musicVolume = v;
-            PlayerPrefs.SetFloat(PrefMusic, v);
+            if (GameAudioManager.Instance != null)
+                GameAudioManager.Instance.SetBGMVolume(v);
+            else
+                PlayerPrefs.SetFloat(PrefMusic, v);
             if (musicSource != null) musicSource.volume = v;
         }
 
         void OnSfxChanged(float v)
         {
             _sfxVolume = v;
-            PlayerPrefs.SetFloat(PrefSfx, v);
+            if (GameAudioManager.Instance != null)
+                GameAudioManager.Instance.SetSFXVolume(v);
+            else
+                PlayerPrefs.SetFloat(PrefSfx, v);
             if (sfxSource != null) sfxSource.volume = v;
         }
 
@@ -2989,12 +3176,32 @@ namespace CuriesCrucible.Gameplay
 
         void TogglePause()
         {
+            if (IsPrologueTutorialActive())
+                return;
+
+            if (SteampunkGameFlowUI.Instance != null)
+            {
+                SteampunkGameFlowUI.Instance.TogglePause();
+                _paused = SteampunkGameFlowUI.Instance.IsPaused;
+                return;
+            }
+
             if (_paused) Resume();
             else Pause();
         }
 
         void Pause()
         {
+            if (IsPrologueTutorialActive())
+                return;
+
+            if (SteampunkGameFlowUI.Instance != null)
+            {
+                SteampunkGameFlowUI.Instance.ShowPause();
+                _paused = true;
+                return;
+            }
+
             if (pauseMenu == null) return;
             _paused = true;
             Time.timeScale = 0f;
@@ -3005,6 +3212,8 @@ namespace CuriesCrucible.Gameplay
         {
             _paused = false;
             Time.timeScale = 1f;
+            if (SteampunkGameFlowUI.Instance != null && SteampunkGameFlowUI.Instance.IsPaused)
+                SteampunkGameFlowUI.Instance.Resume();
             if (pauseMenu != null) pauseMenu.SetActive(false);
             if (optionsPanel != null) optionsPanel.SetActive(false);
         }
@@ -3027,13 +3236,6 @@ namespace CuriesCrucible.Gameplay
             else
                 Debug.LogWarning("[UIBridge] Scene '" + mainMenuScene + "' tidak ada di Build Settings.");
         }
-
-        void ToggleRecipe()
-        {
-            if (recipePanel == null) return;
-            recipePanel.SetActive(!recipePanel.activeSelf);
-        }
-
         // ------------------------------------------------------------------
         // Helpers
         // ------------------------------------------------------------------

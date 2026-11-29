@@ -2,6 +2,8 @@ using System.Collections;
 using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.SceneManagement;
+using UnityEngine.UI;
+using CuriesCrucible.Audio;
 
 public class Main_menu : MonoBehaviour
 {
@@ -9,11 +11,13 @@ public class Main_menu : MonoBehaviour
     public GameObject panelTutorial;
     public static Main_menu instance;
 
-    void Awake() {
+    void Awake()
+    {
         instance = this;
     }
 
-    private void Start() {
+    private void Start()
+    {
         panelTutorial = GameObject.FindWithTag("Tutorial");
         panelOpsi = GameObject.FindWithTag("Opsi");
         if (panelOpsi != null)
@@ -25,52 +29,112 @@ public class Main_menu : MonoBehaviour
             panelTutorial.SetActive(false);
         }
 
+        // Sambungkan efek suara klik ke seluruh tombol di scene Main Menu
+        AttachClickSoundToAllButtons();
+
+#if UNITY_WEBGL && !UNITY_EDITOR
+        // Pada platform WebGL, sembunyikan tombol keluar jika ada agar pemain tidak bingung
+        GameObject quitBtn = GameObject.Find("quit");
+        if (quitBtn != null)
+        {
+            quitBtn.SetActive(false);
+        }
+#endif
     }
 
-    public void Main(){
-        SceneManager.LoadScene(1);
+    void AttachClickSoundToAllButtons()
+    {
+        Button[] buttons = Resources.FindObjectsOfTypeAll<Button>();
+        for (int i = 0; i < buttons.Length; i++)
+        {
+            Button btn = buttons[i];
+            if (btn != null && btn.gameObject.scene == gameObject.scene)
+            {
+                btn.onClick.AddListener(PlayClickSound);
+            }
+        }
     }
 
-    public void Opsi(){
+    public void PlayClickSound()
+    {
+        if (GameAudioManager.Instance != null)
+        {
+            GameAudioManager.Instance.PlayButtonClickSFX();
+        }
+    }
+
+    public void Main()
+    {
+        PlayClickSound();
+        Time.timeScale = 1f;
+        SceneManager.LoadScene("SampleScene");
+    }
+
+    public void Opsi()
+    {
+        PlayClickSound();
         if (panelOpsi != null)
         {
             panelOpsi.SetActive(true);
         }    
     }
 
-    public void tutupOpsi(){
+    public void tutupOpsi()
+    {
+        PlayClickSound();
         if (panelOpsi != null)
         {
             panelOpsi.SetActive(false);
         }    
     }
 
-    public void Keluar(){
-        Application.Quit();
-        #if UNITY_EDITOR
+    public void Keluar()
+    {
+        PlayClickSound();
+#if UNITY_WEBGL
+        Debug.Log("[Main_menu] Quit/Keluar di WebGL - fitur quit browser tidak didukung.");
+#elif UNITY_EDITOR
         UnityEditor.EditorApplication.isPlaying = false;
-        #endif
+#else
+        Application.Quit();
+#endif
     }
 
-    public void Kredit(){
-        SceneManager.LoadScene(2);
+    public void Kredit()
+    {
+        PlayClickSound();
+        Time.timeScale = 1f;
+        SceneManager.LoadScene("Credits");
     }
     
-    public void Back(){
-        SceneManager.LoadScene(0);
+    public void Back()
+    {
+        PlayClickSound();
+        Time.timeScale = 1f;
+        SceneManager.LoadScene("Main_Menu");
     }
 
-    public void Tutorial(){
+    public void Tutorial()
+    {
+        PlayClickSound();
         if (panelTutorial != null)
         {
             panelTutorial.SetActive(true);
         }  
     }
 
-    public void tutupTutorial(){
+    public void tutupTutorial()
+    {
+        PlayClickSound();
         if (panelTutorial != null)
         {
             panelTutorial.SetActive(false);
         }  
+    }
+
+    public void ToggleFullscreen()
+    {
+        PlayClickSound();
+        Screen.fullScreen = !Screen.fullScreen;
     }
 }

@@ -361,10 +361,10 @@ namespace CuriesCrucible.EditorTools
             // --- Alchemy ---
             alchemy.recipes = new List<PotionRecipeSO>(recipes);
             alchemy.maxPotionSlots = 6;
-            alchemy.startingStockPerIngredient = 3;
+            alchemy.startingStockPerIngredient = 1;
 
             for (int i = 0; i < alchemy.ingredientStock.Length && i < 4; i++)
-                alchemy.ingredientStock[i] = 3;
+                alchemy.ingredientStock[i] = 1;
 
             // --- Targeting ---
             ArenaThrowTargeting targeting = FindTargets.FindTargeting();
@@ -384,7 +384,7 @@ namespace CuriesCrucible.EditorTools
             }
 
             // --- Tower ---
-            tower.maxHealth = 10;
+            tower.maxHealth = 20;
 
             // --- Waves ---
             waves.tower = tower;

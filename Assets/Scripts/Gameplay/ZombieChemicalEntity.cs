@@ -50,6 +50,7 @@ namespace CuriesCrucible.Gameplay
         [Header("Referensi")]
         public PathFollower25D follower;
         public AlchemyManager alchemy;
+        [SerializeField] private Animator animator;
 
         // ------------------------------------------------------------------
         // Palet warna feedback (Victorian / alkimia)
@@ -98,8 +99,20 @@ namespace CuriesCrucible.Gameplay
         float _mutationScaleTarget = 1f;
         float _lastAppliedMutationScale = 1f;
 
+        Animator[] _animators;
+        float _lastAppliedAnimatorSpeed = 1f;
+
         /// <summary>Semua zombie aktif (dipakai aura Mutate_AoEBuff).</summary>
         public static readonly List<ZombieChemicalEntity> Active = new List<ZombieChemicalEntity>();
+
+        /// <summary>Total jumlah zombie/mutan yang berhasil dinetralkan pemain dalam sesi permainan ini.</summary>
+        public static int TotalZombiesNeutralized { get; private set; }
+
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
+        static void ResetNeutralizedCount()
+        {
+            TotalZombiesNeutralized = 0;
+        }
 
         /// <summary>Terpanggil saat zombie keluar dari permainan (mati / sampai menara).</summary>
         public static event Action<ZombieChemicalEntity> OnZombieRemoved;
@@ -111,6 +124,13 @@ namespace CuriesCrucible.Gameplay
         public int Health { get { return _health; } }
         public bool IsDead { get { return _dead; } }
 
+        /// <summary>Atur HP awal zombie (dipakai tutorial agar 1 lemparan cukup membunuh).</summary>
+        public void SetInitialHealth(int health)
+        {
+            maxHealth = Mathf.Max(1, health);
+            _health = maxHealth;
+        }
+
         public bool IsChilled
         {
             get { return zombieType == ZombieType.BossUnstableAmalgam && Time.time < _chillUntil; }
@@ -119,6 +139,11 @@ namespace CuriesCrucible.Gameplay
         public int ChillStacks { get { return _chillStacks; } }
 
         public bool IsRooted
+        {
+            get { return Time.time < _rootedUntil; }
+        }
+
+        public bool IsFrozen
         {
             get { return Time.time < _rootedUntil; }
         }
@@ -150,6 +175,8 @@ namespace CuriesCrucible.Gameplay
 
             if (alchemy == null)
                 alchemy = AlchemyManager.Instance;
+
+            CacheAnimators();
         }
 
         void OnEnable()
@@ -160,6 +187,7 @@ namespace CuriesCrucible.Gameplay
 
         void OnDisable()
         {
+            SetAnimatorSpeed(1f);
             Active.Remove(this);
         }
 
@@ -170,6 +198,8 @@ namespace CuriesCrucible.Gameplay
 
             if (follower != null)
                 follower.OnReachedEnd += HandleReachedEnd;
+
+            CacheAnimators();
 
             // Pastikan font teks nama zombie menggunakan font dari Resources/Fonts
             var nameTexts = GetComponentsInChildren<UnityEngine.UI.Text>(true);
@@ -233,18 +263,31 @@ namespace CuriesCrucible.Gameplay
 
         void UpdateSpeed()
         {
-            if (follower == null)
-                return;
-
             float multiplier = 1f;
+            float animSpeed = 1f;
 
             if (Time.time < _rootedUntil)
+            {
                 multiplier = 0f;
+                animSpeed = 0f;
+            }
             else if (Time.time < _slowUntil)
+            {
                 multiplier = _slowFactor;
+                animSpeed = Mathf.Clamp(_slowFactor, 0.25f, 1f);
+            }
 
             if (Time.time < _externalBuffUntil)
+            {
                 multiplier *= _externalSpeedBuff;
+                if (animSpeed > 0f)
+                    animSpeed = Mathf.Clamp(multiplier, 0.25f, 2f);
+            }
+
+            SetAnimatorSpeed(animSpeed);
+
+            if (follower == null)
+                return;
 
             follower.moveSpeed = moveSpeed * multiplier;
             follower.adjustSpeedByPerspective = true;
@@ -255,6 +298,35 @@ namespace CuriesCrucible.Gameplay
                 float step = Mathf.Min(_knockbackRemaining, 7f * Time.deltaTime);
                 follower.PushBack(step);
                 _knockbackRemaining -= step;
+            }
+        }
+
+        void CacheAnimators()
+        {
+            if (animator == null)
+                animator = GetComponent<Animator>() ?? GetComponentInChildren<Animator>(true);
+
+            _animators = GetComponentsInChildren<Animator>(true);
+        }
+
+        void SetAnimatorSpeed(float speed)
+        {
+            float clamped = Mathf.Max(0f, speed);
+            if (Mathf.Abs(clamped - _lastAppliedAnimatorSpeed) <= 0.0001f)
+                return;
+
+            _lastAppliedAnimatorSpeed = clamped;
+
+            if (animator != null)
+                animator.speed = clamped;
+
+            if (_animators == null)
+                return;
+
+            for (int i = 0; i < _animators.Length; i++)
+            {
+                if (_animators[i] != null)
+                    _animators[i].speed = clamped;
             }
         }
 
@@ -801,13 +873,19 @@ namespace CuriesCrucible.Gameplay
                 return;
 
             _dead = true;
+            SetAnimatorSpeed(1f);
 
-            if (dropLoot && ingredientDropCount > 0 && UnityEngine.Random.value <= dropChance)
+            if (dropLoot)
             {
-                AlchemyManager manager = alchemy != null ? alchemy : AlchemyManager.Instance;
+                TotalZombiesNeutralized++;
 
-                if (manager != null)
-                    manager.AddRandomIngredient(ingredientDropCount);
+                if (ingredientDropCount > 0 && UnityEngine.Random.value <= dropChance)
+                {
+                    AlchemyManager manager = alchemy != null ? alchemy : AlchemyManager.Instance;
+
+                    if (manager != null)
+                        manager.AddRandomIngredient(ingredientDropCount);
+                }
             }
 
             if (spriteRenderer != null)

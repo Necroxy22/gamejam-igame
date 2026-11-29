@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using CuriesCrucible.Arena25D;
+using CuriesCrucible.Audio;
 using UnityEngine;
 
 namespace CuriesCrucible.Alchemy
@@ -30,27 +31,30 @@ namespace CuriesCrucible.Alchemy
 
         [Header("Stok Bahan Dasar")]
         [Tooltip("0=Basa, 1=Pendingin, 2=Asam, 3=Katalis")]
-        public int[] ingredientStock = { 3, 3, 3, 3 };
+        public int[] ingredientStock = { 1, 1, 1, 1 };
 
         [Tooltip("Dipakai oleh RefillStock() untuk mengisi ulang stok awal.")]
-        public int startingStockPerIngredient = 3;
+        public int startingStockPerIngredient = 1;
 
         [Tooltip("Batas maksimal stok per bahan dasar.")]
         public int maxStockPerIngredient = 6;
 
-        [Header("Hotbar 6 Slot Tetap")]
-        [Tooltip("Stok masing-masing dari 6 slot ramuan tetap.")]
-        public int[] potionStock = new int[6];
+        [Header("Hotbar 6 Slot Dinamis (Max Stack = 8)")]
+        public const int HotbarSlotCount = 6;
+        public const int MaxStackPerSlot = 8;
+
+        [Tooltip("6 slot ramuan dinamis bergaya Minecraft.")]
+        public HotbarSlot[] hotbarSlots = new HotbarSlot[HotbarSlotCount];
         public int selectedSlotIndex = 0;
 
         public static readonly PotionType[] FixedSlotPotions = new PotionType[6]
         {
-            PotionType.GelSabunBeku,        // Slot 0 (Key 1): Basa + Pendingin
-            PotionType.KabutAsamDingin,      // Slot 1 (Key 2): Asam + Pendingin
-            PotionType.LedakanEsInstan,      // Slot 2 (Key 3): Pendingin + Katalis
-            PotionType.AsamPelarutKarat,     // Slot 3 (Key 4): Asam + Katalis
-            PotionType.BomNetralisasi,       // Slot 4 (Key 5): Asam + Basa
-            PotionType.BusaSabunMengembang   // Slot 5 (Key 6): Basa + Katalis
+            PotionType.GelSabunBeku,        // Resep 0: Basa + Pendingin
+            PotionType.KabutAsamDingin,      // Resep 1: Asam + Pendingin
+            PotionType.LedakanEsInstan,      // Resep 2: Pendingin + Katalis
+            PotionType.AsamPelarutKarat,     // Resep 3: Asam + Katalis
+            PotionType.BomNetralisasi,       // Resep 4: Asam + Basa
+            PotionType.BusaSabunMengembang   // Resep 5: Basa + Katalis
         };
 
         [Header("Tas Ramuan")]
@@ -70,6 +74,44 @@ namespace CuriesCrucible.Alchemy
         [Header("Integrasi")]
         [Tooltip("ArenaThrowTargeting yang akan menerima stok ramuan.")]
         public ArenaThrowTargeting targeting;
+
+        [Header("Teks Notifikasi (bisa diedit di Inspector)")]
+        [Tooltip("Stok bahan habis. {0} = nama bahan.")]
+        public string notifyStockEmpty = "Stok {0} habis";
+        public string notifyCauldronFull = "Kuali penuh - brew atau kosongkan dulu (F)";
+        [Tooltip("Menambah bahan ke kuali. {0} = nama bahan.")]
+        public string notifyAddingToCauldron = "Menambahkan {0} ke kuali";
+        public string notifyFillBothSlots = "Isi kedua slot kuali terlebih dahulu";
+        [Tooltip("Tidak ada resep. {0} = nilai pH.")]
+        public string notifyNoRecipe = "Tidak ada resep untuk kombinasi ini (pH {0})";
+        [Tooltip("Tas ramuan penuh. {0} = jumlah slot.")]
+        public string notifyPotionBagFull = "Tas ramuan penuh ({0} slot)";
+        [Tooltip("Sukses meracik. {0} = nama ramuan.")]
+        public string notifyBrewSuccess = "Berhasil meracik {0}!";
+        [Tooltip("Bahan dipasang ke slot kuali. {0} = nama bahan, {1} = nomor slot.")]
+        public string notifySetSlot = "Memasang {0} di Slot {1}";
+        [Tooltip("Membuang bahan. {0} = nama bahan.")]
+        public string notifyDiscard = "Membuang 1x {0}";
+        [Tooltip("Bahan tidak cukup. {0} = ramuan, {1} = bahan A, {2} = bahan B.")]
+        public string notifyNotEnoughIngredients = "Bahan tidak cukup untuk meracik {0}! Butuh {1} & {2}";
+        [Tooltip("Sukses meracik + stok. {0} = nama ramuan, {1} = jumlah stok.")]
+        public string notifyBrewSuccessWithStock = "Berhasil meracik {0}! (Stok: {1}x)";
+        [Tooltip("Stok ramuan habis. {0} = nama ramuan.")]
+        public string notifyOutOfPotion = "Stok {0} habis (0x)! Tekan R untuk meracik.";
+        [Tooltip("Hadiah wave. {0} = jumlah ramuan.")]
+        public string notifyWaveGift = "Menerima {0} ramuan hadiah wave";
+        [Tooltip("Drop bahan. {0} = jumlah, {1} = nama bahan.")]
+        public string notifyDrop = "Drop: +{0} {1}";
+        [Tooltip("Stok bahan penuh. {0} = nama bahan, {1} = batas maks.")]
+        public string notifyStockFull = "Stok {0} sudah penuh ({1})";
+        [Tooltip("Panen bahan. {0} = jumlah, {1} = nama bahan.")]
+        public string notifyHarvest = "Panen: +{0} {1}";
+        [Tooltip("Pemberitahuan saat seluruh 6 slot hotbar penuh (masing-masing 8x).")]
+        public string notifyHotbarFull = "Hotbar Penuh!";
+        [Tooltip("Pemberitahuan saat mencoba menggunakan slot kosong.")]
+        public string notifySlotEmpty = "Slot kosong! Racik ramuan di meja Crafting (C).";
+        [Tooltip("Pemberitahuan saat membuang 1 ramuan dari slot hotbar.")]
+        public string notifyDiscardPotion = "Membuang 1x {0}";
 
         [Tooltip("Jika false, GameplayUIBridge mengambil alih input keyboard (1-6 pilih ramuan, Q/E, R, F).")]
         public bool keyboardInputEnabled = true;
@@ -99,9 +141,13 @@ namespace CuriesCrucible.Alchemy
         {
             get
             {
-                EnsurePotionStock();
+                EnsureHotbarSlots();
                 int total = 0;
-                for (int i = 0; i < potionStock.Length; i++) total += potionStock[i];
+                for (int i = 0; i < hotbarSlots.Length; i++)
+                {
+                    if (hotbarSlots[i] != null && !hotbarSlots[i].IsEmpty)
+                        total += hotbarSlots[i].count;
+                }
                 return total;
             }
         }
@@ -110,9 +156,10 @@ namespace CuriesCrucible.Alchemy
         {
             get
             {
-                EnsurePotionStock();
+                EnsureHotbarSlots();
                 selectedSlotIndex = Mathf.Clamp(selectedSlotIndex, 0, 5);
-                return potionStock[selectedSlotIndex] > 0;
+                HotbarSlot slot = hotbarSlots[selectedSlotIndex];
+                return slot != null && !slot.IsEmpty;
             }
         }
 
@@ -120,8 +167,13 @@ namespace CuriesCrucible.Alchemy
         {
             get
             {
+                EnsureHotbarSlots();
                 selectedSlotIndex = Mathf.Clamp(selectedSlotIndex, 0, 5);
-                return CreatePotionInstance(FixedSlotPotions[selectedSlotIndex]);
+                HotbarSlot slot = hotbarSlots[selectedSlotIndex];
+                if (slot == null || slot.IsEmpty)
+                    return null;
+
+                return CreatePotionInstance(slot.potionType);
             }
         }
 
@@ -190,21 +242,43 @@ namespace CuriesCrucible.Alchemy
                     ingredientStock[i] = Mathf.Max(0, startingStockPerIngredient);
             }
 
-            EnsurePotionStock();
+            EnsureHotbarSlots();
         }
 
-        public void EnsurePotionStock()
+        public void EnsureHotbarSlots()
         {
-            if (potionStock == null || potionStock.Length < 6)
+            if (hotbarSlots == null || hotbarSlots.Length < HotbarSlotCount)
             {
-                int[] old = potionStock;
-                potionStock = new int[6];
+                HotbarSlot[] old = hotbarSlots;
+                hotbarSlots = new HotbarSlot[HotbarSlotCount];
                 if (old != null)
                 {
-                    for (int i = 0; i < old.Length && i < 6; i++)
-                        potionStock[i] = old[i];
+                    for (int i = 0; i < old.Length && i < HotbarSlotCount; i++)
+                        hotbarSlots[i] = old[i];
                 }
             }
+
+            for (int i = 0; i < HotbarSlotCount; i++)
+            {
+                if (hotbarSlots[i] == null)
+                    hotbarSlots[i] = new HotbarSlot();
+                else if (hotbarSlots[i].count <= 0)
+                    hotbarSlots[i].Clear();
+            }
+        }
+
+        /// <summary>Backward-compatibility alias for EnsureHotbarSlots.</summary>
+        public void EnsurePotionStock()
+        {
+            EnsureHotbarSlots();
+        }
+
+        public HotbarSlot GetSlot(int slotIndex)
+        {
+            EnsureHotbarSlots();
+            if (slotIndex >= 0 && slotIndex < HotbarSlotCount)
+                return hotbarSlots[slotIndex];
+            return null;
         }
 
         /// <summary>Isi ulang stok bahan dasar & ramuan ke nilai awal (mis. untuk restart).</summary>
@@ -216,9 +290,9 @@ namespace CuriesCrucible.Alchemy
             for (int i = 0; i < ingredientStock.Length; i++)
                 ingredientStock[i] = Mathf.Max(0, startingStockPerIngredient);
 
-            EnsurePotionStock();
-            for (int i = 0; i < potionStock.Length; i++)
-                potionStock[i] = 0;
+            EnsureHotbarSlots();
+            for (int i = 0; i < HotbarSlotCount; i++)
+                hotbarSlots[i].Clear();
 
             SyncMixedPotionsList();
             FireInventoryChanged();
@@ -284,7 +358,7 @@ namespace CuriesCrucible.Alchemy
 
             if (ingredientStock[index] <= 0)
             {
-                Notify("Stok " + AlchemyDatabase.IngredientName(type) + " habis");
+                Notify(string.Format(notifyStockEmpty, AlchemyDatabase.IngredientName(type)));
                 return false;
             }
 
@@ -300,12 +374,13 @@ namespace CuriesCrucible.Alchemy
             }
             else
             {
-                Notify("Kuali penuh - brew atau kosongkan dulu (F)");
+                Notify(notifyCauldronFull);
                 return false;
             }
 
             ingredientStock[index]--;
-            Notify("Menambahkan " + AlchemyDatabase.IngredientName(type) + " ke kuali");
+            Notify(string.Format(notifyAddingToCauldron, AlchemyDatabase.IngredientName(type)));
+            GameAudioManager.Instance?.PlayPlaceIngredientSFX();
             return true;
         }
 
@@ -316,7 +391,7 @@ namespace CuriesCrucible.Alchemy
 
             if (!slot1Filled || !slot2Filled)
             {
-                Notify("Isi kedua slot kuali terlebih dahulu");
+                Notify(notifyFillBothSlots);
                 return false;
             }
 
@@ -325,33 +400,23 @@ namespace CuriesCrucible.Alchemy
 
             if (recipe == null)
             {
-                Notify("Tidak ada resep untuk kombinasi ini (pH " + ph.ToString("0.0") + ")");
+                Notify(string.Format(notifyNoRecipe, ph.ToString("0.0")));
                 return false;
             }
 
-            if (mixedPotions.Count >= maxPotionSlots)
+            if (!CanAddPotion(recipe.potionType))
             {
-                Notify("Tas ramuan penuh (" + maxPotionSlots + " slot)");
+                Notify(notifyHotbarFull);
                 return false;
             }
 
             MixedPotion potion = recipe.CreatePotion();
 
-            // Masukkan juga ke slot Hotbar tetap yang sesuai
-            EnsurePotionStock();
-            for (int i = 0; i < FixedSlotPotions.Length; i++)
-            {
-                if (FixedSlotPotions[i] == recipe.potionType)
-                {
-                    potionStock[i]++;
-                    selectedSlotIndex = i;
-                    break;
-                }
-            }
+            // Masukkan ke slot hotbar dinamis (Max Stack = 8)
+            AddPotion(recipe.potionType, 1, true);
 
-            SyncMixedPotionsList();
             ClearCauldron(false);
-            Notify("Berhasil meracik " + potion.displayName + "!");
+            Notify(string.Format(notifyBrewSuccess, potion.displayName));
             FireInventoryChanged();
             return true;
         }
@@ -379,6 +444,8 @@ namespace CuriesCrucible.Alchemy
         {
             EnsureStock();
 
+            bool hadItems = slot1Filled || slot2Filled;
+
             if (refund)
             {
                 if (slot1Filled)
@@ -389,6 +456,11 @@ namespace CuriesCrucible.Alchemy
 
             slot1Filled = false;
             slot2Filled = false;
+
+            // SFX mengeluarkan bahan hanya untuk Clear manual (refund).
+            // (Brew memanggil ClearCauldron(false) — suara hasil ditangani DoBrewFromCauldron.)
+            if (refund && hadItems)
+                GameAudioManager.Instance?.PlayTakeIngredientSFX();
         }
 
         /// <summary>Kembalikan 1 bahan ke stok tanpa melewati maxStockPerIngredient.</summary>
@@ -410,6 +482,7 @@ namespace CuriesCrucible.Alchemy
                 RefundIngredient(slot1);
                 slot1Filled = false;
                 FireInventoryChanged();
+                GameAudioManager.Instance?.PlayTakeIngredientSFX();
                 return true;
             }
             if (slot == 1 && slot2Filled)
@@ -417,6 +490,7 @@ namespace CuriesCrucible.Alchemy
                 RefundIngredient(slot2);
                 slot2Filled = false;
                 FireInventoryChanged();
+                GameAudioManager.Instance?.PlayTakeIngredientSFX();
                 return true;
             }
             return false;
@@ -429,7 +503,7 @@ namespace CuriesCrucible.Alchemy
             int idx = (int)type;
             if (idx < 0 || idx >= ingredientStock.Length || ingredientStock[idx] <= 0)
             {
-                Notify("Stok " + AlchemyDatabase.IngredientName(type) + " habis");
+                Notify(string.Format(notifyStockEmpty, AlchemyDatabase.IngredientName(type)));
                 return false;
             }
 
@@ -440,8 +514,9 @@ namespace CuriesCrucible.Alchemy
                 slot1 = type;
                 slot1Filled = true;
                 ingredientStock[idx]--;
-                Notify("Memasang " + AlchemyDatabase.IngredientName(type) + " di Slot 1");
+                Notify(string.Format(notifySetSlot, AlchemyDatabase.IngredientName(type), 1));
                 FireInventoryChanged();
+                GameAudioManager.Instance?.PlayPlaceIngredientSFX();
                 return true;
             }
             else if (slot == 1)
@@ -451,8 +526,9 @@ namespace CuriesCrucible.Alchemy
                 slot2 = type;
                 slot2Filled = true;
                 ingredientStock[idx]--;
-                Notify("Memasang " + AlchemyDatabase.IngredientName(type) + " di Slot 2");
+                Notify(string.Format(notifySetSlot, AlchemyDatabase.IngredientName(type), 2));
                 FireInventoryChanged();
+                GameAudioManager.Instance?.PlayPlaceIngredientSFX();
                 return true;
             }
             return false;
@@ -466,7 +542,7 @@ namespace CuriesCrucible.Alchemy
             if (idx >= 0 && idx < ingredientStock.Length && ingredientStock[idx] > 0)
             {
                 ingredientStock[idx]--;
-                Notify("Membuang 1x " + AlchemyDatabase.IngredientName(type));
+                Notify(string.Format(notifyDiscard, AlchemyDatabase.IngredientName(type)));
                 FireInventoryChanged();
                 return true;
             }
@@ -481,16 +557,18 @@ namespace CuriesCrucible.Alchemy
             {
                 IngredientType t = slot1;
                 slot1Filled = false;
-                Notify("Membuang 1x " + AlchemyDatabase.IngredientName(t));
+                Notify(string.Format(notifyDiscard, AlchemyDatabase.IngredientName(t)));
                 FireInventoryChanged();
+                GameAudioManager.Instance?.PlayTakeIngredientSFX();
                 return true;
             }
             else if (slot == 1 && slot2Filled)
             {
                 IngredientType t = slot2;
                 slot2Filled = false;
-                Notify("Membuang 1x " + AlchemyDatabase.IngredientName(t));
+                Notify(string.Format(notifyDiscard, AlchemyDatabase.IngredientName(t)));
                 FireInventoryChanged();
+                GameAudioManager.Instance?.PlayTakeIngredientSFX();
                 return true;
             }
             return false;
@@ -510,7 +588,7 @@ namespace CuriesCrucible.Alchemy
         }
 
         // ------------------------------------------------------------------
-        // Hotbar 6 Slot Tetap & Racik Langsung (HUD Minimalis)
+        // Hotbar 6 Slot Dinamis (Max Stack = 8) & Racik Langsung
         // ------------------------------------------------------------------
 
         public static void GetSlotIngredients(int slot, out IngredientType a, out IngredientType b)
@@ -527,43 +605,161 @@ namespace CuriesCrucible.Alchemy
             }
         }
 
-        /// <summary>Racik 1x resep dari slot 1-6 yang sedang dipilih.</summary>
-        public bool BrewSelectedSlot()
+        public static void GetRecipeIngredients(PotionType type, out IngredientType a, out IngredientType b)
         {
-            return BrewSlot(selectedSlotIndex);
+            int idx = (int)type;
+            if (idx >= 0 && idx < 6)
+            {
+                GetSlotIngredients(idx, out a, out b);
+            }
+            else
+            {
+                a = IngredientType.BahanBasa_Biru;
+                b = IngredientType.BahanPendingin_Cyan;
+            }
         }
 
-        /// <summary>Racik 1x resep slot tertentu (0-5) jika stok kedua bahan dasar mencukupi.</summary>
-        public bool BrewSlot(int slot)
+        /// <summary>Cek apakah ramuan tertentu masih bisa masuk ke salah satu dari 6 slot hotbar.</summary>
+        public bool CanAddPotion(PotionType type)
         {
-            if (slot < 0 || slot >= 6) return false;
+            EnsureHotbarSlots();
+            for (int i = 0; i < HotbarSlotCount; i++)
+            {
+                HotbarSlot slot = hotbarSlots[i];
+                if (slot == null || slot.IsEmpty)
+                    return true;
+                if (slot.potionType == type && slot.count < MaxStackPerSlot)
+                    return true;
+            }
+            return false;
+        }
 
+        /// <summary>
+        /// Menambahkan ramuan ke Hotbar dengan aturan Minecraft (Max Stack = 8):
+        ///   1. Isi dulu slot bertipe sama yang belum penuh (count < 8).
+        ///   2. Jika belum muat/belum ada, isi slot kosong pertama.
+        ///   3. Jika seluruh slot penuh (8x semua), tolak & notifikasi "Hotbar Penuh!".
+        /// </summary>
+        public int AddPotion(PotionType type, int amount = 1, bool selectTargetSlot = true)
+        {
+            if (amount <= 0) return -1;
+            EnsureHotbarSlots();
+
+            int remaining = amount;
+            int lastTargetSlot = -1;
+
+            // Tahap 1: Cek slot dengan tipe yang sama & belum penuh
+            for (int i = 0; i < HotbarSlotCount && remaining > 0; i++)
+            {
+                HotbarSlot slot = hotbarSlots[i];
+                if (slot != null && !slot.IsEmpty && slot.potionType == type && slot.count < MaxStackPerSlot)
+                {
+                    int space = MaxStackPerSlot - slot.count;
+                    int toAdd = Mathf.Min(space, remaining);
+                    slot.count += toAdd;
+                    remaining -= toAdd;
+                    lastTargetSlot = i;
+                }
+            }
+
+            // Tahap 2: Jika masih ada sisa, masukkan ke slot kosong pertama
+            for (int i = 0; i < HotbarSlotCount && remaining > 0; i++)
+            {
+                HotbarSlot slot = hotbarSlots[i];
+                if (slot != null && slot.IsEmpty)
+                {
+                    int toAdd = Mathf.Min(MaxStackPerSlot, remaining);
+                    slot.Set(type, toAdd);
+                    remaining -= toAdd;
+                    lastTargetSlot = i;
+                }
+            }
+
+            if (lastTargetSlot >= 0)
+            {
+                if (selectTargetSlot)
+                    selectedSlotIndex = lastTargetSlot;
+
+                SyncMixedPotionsList();
+                FireInventoryChanged();
+            }
+
+            if (remaining > 0 && lastTargetSlot < 0)
+            {
+                Notify(notifyHotbarFull);
+                return -1;
+            }
+
+            return lastTargetSlot;
+        }
+
+        public bool AddPotion(MixedPotion potion)
+        {
+            if (potion == null)
+                return false;
+
+            return AddPotion(potion.type, 1, true) >= 0;
+        }
+
+        /// <summary>Racik 1x resep ramuan pada slot yang sedang dipilih.</summary>
+        public bool BrewSelectedSlot()
+        {
+            EnsureHotbarSlots();
+            selectedSlotIndex = Mathf.Clamp(selectedSlotIndex, 0, 5);
+            HotbarSlot slot = hotbarSlots[selectedSlotIndex];
+
+            // Jika slot terpilih ada ramuannya, racik tipe yang sama
+            if (slot != null && !slot.IsEmpty)
+            {
+                return BrewPotion(slot.potionType);
+            }
+
+            // Jika slot kosong, arahkan pemain membuka Craft_panel
+            Notify(notifySlotEmpty);
+            return false;
+        }
+
+        /// <summary>Racik 1x resep tertentu (0-5) dari tabel FixedSlotPotions.</summary>
+        public bool BrewSlot(int recipeIndex)
+        {
+            if (recipeIndex < 0 || recipeIndex >= 6) return false;
+            return BrewPotion(FixedSlotPotions[recipeIndex]);
+        }
+
+        /// <summary>Racik 1x ramuan jenis tertentu jika bahan dasar di stok mencukupi.</summary>
+        public bool BrewPotion(PotionType type)
+        {
             EnsureStock();
-            EnsurePotionStock();
+            EnsureHotbarSlots();
+
+            if (!CanAddPotion(type))
+            {
+                Notify(notifyHotbarFull);
+                return false;
+            }
 
             IngredientType a, b;
-            GetSlotIngredients(slot, out a, out b);
+            GetRecipeIngredients(type, out a, out b);
 
             int idxA = (int)a;
             int idxB = (int)b;
 
             if (ingredientStock[idxA] < 1 || ingredientStock[idxB] < 1)
             {
-                string pName = AlchemyDatabase.PotionName(FixedSlotPotions[slot]);
-                Notify("Bahan tidak cukup untuk meracik " + pName + "! Butuh " +
-                    AlchemyDatabase.IngredientName(a) + " & " + AlchemyDatabase.IngredientName(b));
+                string pName = AlchemyDatabase.PotionName(type);
+                Notify(string.Format(notifyNotEnoughIngredients, pName,
+                    AlchemyDatabase.IngredientName(a), AlchemyDatabase.IngredientName(b)));
                 return false;
             }
 
             ingredientStock[idxA]--;
             ingredientStock[idxB]--;
-            potionStock[slot]++;
 
-            SyncMixedPotionsList();
+            int targetSlot = AddPotion(type, 1, true);
 
-            string brewedName = AlchemyDatabase.PotionName(FixedSlotPotions[slot]);
-            Notify("Berhasil meracik " + brewedName + "! (Stok: " + potionStock[slot] + "x)");
-            FireInventoryChanged();
+            string brewedName = AlchemyDatabase.PotionName(type);
+            int newCount = (targetSlot >= 0) ? hotbarSlots[targetSlot].count : 1;
+            Notify(string.Format(notifyBrewSuccessWithStock, brewedName, newCount));
             return true;
         }
 
@@ -571,23 +767,94 @@ namespace CuriesCrucible.Alchemy
         public bool TryConsumeSelected(out MixedPotion potion)
         {
             potion = null;
-            EnsurePotionStock();
+            EnsureHotbarSlots();
 
             selectedSlotIndex = Mathf.Clamp(selectedSlotIndex, 0, 5);
+            HotbarSlot slot = hotbarSlots[selectedSlotIndex];
 
-            if (potionStock[selectedSlotIndex] <= 0)
+            if (slot == null || slot.IsEmpty)
             {
-                string pName = AlchemyDatabase.PotionName(FixedSlotPotions[selectedSlotIndex]);
-                Notify("Stok " + pName + " habis (0x)! Tekan R untuk meracik.");
+                Notify(notifySlotEmpty);
                 return false;
             }
 
-            potionStock[selectedSlotIndex]--;
-            potion = CreatePotionInstance(FixedSlotPotions[selectedSlotIndex]);
+            PotionType consumedType = slot.potionType;
+            slot.count--;
 
+            if (slot.count <= 0)
+            {
+                slot.Clear();
+            }
+
+            potion = CreatePotionInstance(consumedType);
             SyncMixedPotionsList();
             FireInventoryChanged();
             return true;
+        }
+
+        /// <summary>Membuang tepat 1 botol ramuan dari slot tertentu (dipakai drag & drop ke luar slot).</summary>
+        public bool DiscardOneFromSlot(int slotIndex)
+        {
+            EnsureHotbarSlots();
+            if (slotIndex < 0 || slotIndex >= HotbarSlotCount)
+                return false;
+
+            HotbarSlot slot = hotbarSlots[slotIndex];
+            if (slot == null || slot.IsEmpty)
+                return false;
+
+            string potionName = AlchemyDatabase.PotionName(slot.potionType);
+            slot.count--;
+
+            if (slot.count <= 0)
+            {
+                slot.Clear();
+            }
+
+            SyncMixedPotionsList();
+            FireInventoryChanged();
+            Notify(string.Format(notifyDiscardPotion, potionName));
+            return true;
+        }
+
+        /// <summary>Hitung total botol ramuan dari tipe tertentu di seluruh 6 slot.</summary>
+        public int GetTotalCount(PotionType type)
+        {
+            EnsureHotbarSlots();
+            int total = 0;
+            for (int i = 0; i < HotbarSlotCount; i++)
+            {
+                HotbarSlot slot = hotbarSlots[i];
+                if (slot != null && !slot.IsEmpty && slot.potionType == type)
+                    total += slot.count;
+            }
+            return total;
+        }
+
+        /// <summary>Cari slot pertama yang berisi tipe ramuan tertentu.</summary>
+        public int FindFirstSlotWith(PotionType type)
+        {
+            EnsureHotbarSlots();
+            for (int i = 0; i < HotbarSlotCount; i++)
+            {
+                HotbarSlot slot = hotbarSlots[i];
+                if (slot != null && !slot.IsEmpty && slot.potionType == type)
+                    return i;
+            }
+            return -1;
+        }
+
+        /// <summary>Kosongkan seluruh 6 slot hotbar (misalnya saat persiapan langkah tutorial).</summary>
+        public void ClearAllPotions()
+        {
+            EnsureHotbarSlots();
+            for (int i = 0; i < HotbarSlotCount; i++)
+            {
+                if (hotbarSlots[i] != null)
+                    hotbarSlots[i].Clear();
+            }
+            SyncMixedPotionsList();
+            FireInventoryChanged();
         }
 
         public MixedPotion CreatePotionInstance(PotionType type)
@@ -619,49 +886,45 @@ namespace CuriesCrucible.Alchemy
             else
                 mixedPotions.Clear();
 
-            EnsurePotionStock();
-            for (int i = 0; i < 6; i++)
+            EnsureHotbarSlots();
+            for (int i = 0; i < HotbarSlotCount; i++)
             {
-                for (int count = 0; count < potionStock[i]; count++)
+                HotbarSlot slot = hotbarSlots[i];
+                if (slot != null && !slot.IsEmpty)
                 {
-                    mixedPotions.Add(CreatePotionInstance(FixedSlotPotions[i]));
+                    for (int count = 0; count < slot.count; count++)
+                    {
+                        mixedPotions.Add(CreatePotionInstance(slot.potionType));
+                    }
                 }
             }
         }
 
-        public bool AddPotion(MixedPotion potion)
-        {
-            if (potion == null)
-                return false;
-
-            EnsurePotionStock();
-            int slot = (int)potion.type;
-            if (slot >= 0 && slot < 6)
-            {
-                potionStock[slot]++;
-                selectedSlotIndex = slot;
-                SyncMixedPotionsList();
-                FireInventoryChanged();
-                return true;
-            }
-
-            return false;
-        }
-
-        /// <summary>Hadiah wave: tambah N ramuan acak dari 6 slot ramuan tetap.</summary>
+        /// <summary>Hadiah wave: tambah N ramuan acak ke Hotbar bergaya Minecraft.</summary>
         public int AddRandomPotions(int amount)
         {
-            EnsurePotionStock();
+            EnsureHotbarSlots();
+            int added = 0;
+
             for (int i = 0; i < amount; i++)
             {
                 int r = UnityEngine.Random.Range(0, 6);
-                potionStock[r]++;
+                PotionType randomType = FixedSlotPotions[r];
+                if (AddPotion(randomType, 1, false) >= 0)
+                {
+                    added++;
+                }
+                else
+                {
+                    break; // Hotbar penuh
+                }
             }
 
-            SyncMixedPotionsList();
-            FireInventoryChanged();
-            Notify("Menerima " + amount + " ramuan hadiah wave");
-            return amount;
+            if (added > 0)
+            {
+                Notify(string.Format(notifyWaveGift, added));
+            }
+            return added;
         }
 
         public void SelectSlot(int index)
@@ -701,7 +964,7 @@ namespace CuriesCrucible.Alchemy
             }
 
             if (amount > 0)
-                Notify("Drop: +" + amount + " " + AlchemyDatabase.IngredientName(last));
+                Notify(string.Format(notifyDrop, amount, AlchemyDatabase.IngredientName(last)));
 
             return last;
         }
@@ -724,12 +987,12 @@ namespace CuriesCrucible.Alchemy
 
             if (ingredientStock[index] >= maxStockPerIngredient)
             {
-                Notify("Stok " + AlchemyDatabase.IngredientName(type) + " sudah penuh (" + maxStockPerIngredient + ")");
+                Notify(string.Format(notifyStockFull, AlchemyDatabase.IngredientName(type), maxStockPerIngredient));
                 return false;
             }
 
             ingredientStock[index] = Mathf.Min(maxStockPerIngredient, ingredientStock[index] + amount);
-            Notify("Panen: +" + amount + " " + AlchemyDatabase.IngredientName(type));
+            Notify(string.Format(notifyHarvest, amount, AlchemyDatabase.IngredientName(type)));
             FireInventoryChanged();
             return true;
         }

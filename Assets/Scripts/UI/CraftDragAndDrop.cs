@@ -67,6 +67,41 @@ namespace CuriesCrucible.UI
             }
         }
 
+        void OnDisable()
+        {
+            CancelActiveDrag();
+        }
+
+        void OnDestroy()
+        {
+            CancelActiveDrag();
+        }
+
+        void LateUpdate()
+        {
+            // Pengaman di LateUpdate() agar EventSystem selalu memproses OnDrop / OnEndDrag terlebih dahulu
+            // pada frame mouse-up (mencegah race condition cancel drag di WebGL).
+            if (_isDragging)
+            {
+                bool panelClosed = craftPanelRect != null && !craftPanelRect.gameObject.activeInHierarchy;
+                if (panelClosed || (!Input.GetMouseButton(0) && !Input.GetMouseButtonUp(0)))
+                {
+                    CancelActiveDrag();
+                }
+            }
+        }
+
+        void CancelActiveDrag()
+        {
+            if (_isDragging)
+            {
+                _isDragging = false;
+                CurrentPayload = null;
+                DragHandled = false;
+            }
+            DestroyGhostIcon();
+        }
+
         public void OnBeginDrag(PointerEventData eventData)
         {
             AlchemyManager am = AlchemyManager.Instance;
@@ -206,7 +241,17 @@ namespace CuriesCrucible.UI
             _ghostRt.pivot = new Vector2(0.5f, 0.5f);
 
             Image img = _ghostObj.GetComponent<Image>();
-            img.color = AlchemyDatabase.IngredientColor(ingredientType);
+            Sprite ingSprite = ResolveIngredientSprite(ingredientType);
+            if (ingSprite != null)
+            {
+                img.sprite = ingSprite;
+                img.color = Color.white;
+                img.preserveAspect = true;
+            }
+            else
+            {
+                img.color = AlchemyDatabase.IngredientColor(ingredientType);
+            }
             img.raycastTarget = false;
 
             CanvasGroup cg = _ghostObj.GetComponent<CanvasGroup>();
@@ -214,6 +259,21 @@ namespace CuriesCrucible.UI
             cg.alpha = 0.88f;
 
             OnDrag(eventData);
+        }
+
+        Sprite ResolveIngredientSprite(IngredientType type)
+        {
+            int idx = (int)type;
+            if (GameplayUIBridge.Instance != null &&
+                GameplayUIBridge.Instance.basePotionSprites != null &&
+                idx >= 0 && idx < GameplayUIBridge.Instance.basePotionSprites.Length &&
+                GameplayUIBridge.Instance.basePotionSprites[idx] != null)
+            {
+                return GameplayUIBridge.Instance.basePotionSprites[idx];
+            }
+
+            Image selfImg = GetComponent<Image>();
+            return selfImg != null ? selfImg.sprite : null;
         }
 
         void DestroyGhostIcon()

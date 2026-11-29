@@ -1,10 +1,11 @@
 using System;
 using UnityEngine;
+using UnityEngine.UI;
 
 namespace CuriesCrucible.Gameplay
 {
     /// <summary>
-    /// HP Menara (default 10). Berkurang setiap kali zombie mencapai ujung
+    /// HP Menara (default 20). Berkurang setiap kali zombie mencapai ujung
     /// PathFollower25D (event OnReachedEnd) — ZombieChemicalEntity yang meneruskan
     /// damage ke sini. Saat HP habis, game over.
     /// </summary>
@@ -14,7 +15,10 @@ namespace CuriesCrucible.Gameplay
         public static TowerHealthManager Instance { get; private set; }
 
         [Header("HP Menara")]
-        [Min(1)] public int maxHealth = 10;
+        [Min(1)] public int maxHealth = 20;
+
+        [Header("UI Health Bar")]
+        [SerializeField] private Slider healthSlider;
 
         [Header("Visual (opsional)")]
         public SpriteRenderer towerSprite;
@@ -49,10 +53,12 @@ namespace CuriesCrucible.Gameplay
 
             Instance = this;
             Health = Mathf.Max(1, maxHealth);
+            ResolveHealthSlider();
         }
 
         void Start()
         {
+            ResolveHealthSlider();
             FireHealthChanged();
         }
 
@@ -108,14 +114,56 @@ namespace CuriesCrucible.Gameplay
             FireHealthChanged();
         }
 
+        /// <summary>
+        /// Menyinkronkan ulang UI Health Bar (mis. saat canvashealthbar baru diaktifkan di akhir tutorial).
+        /// </summary>
+        public void SyncHealthBarUI()
+        {
+            UpdateHealthSlider();
+        }
+
         // ------------------------------------------------------------------
         // Internal
         // ------------------------------------------------------------------
 
         void FireHealthChanged()
         {
+            UpdateHealthSlider();
+
             if (OnHealthChanged != null)
                 OnHealthChanged(Health, maxHealth);
+        }
+
+        void ResolveHealthSlider()
+        {
+            if (healthSlider != null)
+                return;
+
+            GameObject sliderGo = GameObject.Find("Tower_Body/canvashealthbar/Slider");
+            if (sliderGo != null)
+            {
+                healthSlider = sliderGo.GetComponent<Slider>();
+                if (healthSlider != null)
+                    return;
+            }
+
+            GameObject canvasBar = GameObject.Find("canvashealthbar");
+            if (canvasBar != null)
+                healthSlider = canvasBar.GetComponentInChildren<Slider>(true);
+        }
+
+        void UpdateHealthSlider()
+        {
+            if (healthSlider == null)
+                ResolveHealthSlider();
+
+            if (healthSlider == null)
+                return;
+
+            healthSlider.minValue = 0f;
+            healthSlider.maxValue = Mathf.Max(1, maxHealth);
+            healthSlider.wholeNumbers = true;
+            healthSlider.value = Mathf.Clamp(Health, 0, Mathf.Max(1, maxHealth));
         }
 
         void UpdateVisual()
