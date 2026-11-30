@@ -1,6 +1,7 @@
 #pragma warning disable CS0618
 
 using CuriesCrucible.Alchemy;
+using CuriesCrucible.Audio;
 using UnityEngine;
 using UnityEngine.UI;
 
@@ -81,10 +82,18 @@ namespace CuriesCrucible.UI
                 closeButton.onClick.AddListener(Close);
 
             if (brewButton != null)
+            {
+                if (brewButton.GetComponent<ExcludeFromButtonClickSfx>() == null)
+                    brewButton.gameObject.AddComponent<ExcludeFromButtonClickSfx>();
                 brewButton.onClick.AddListener(OnBrewClicked);
+            }
 
             if (clearButton != null)
+            {
+                if (clearButton.GetComponent<ExcludeFromButtonClickSfx>() == null)
+                    clearButton.gameObject.AddComponent<ExcludeFromButtonClickSfx>();
                 clearButton.onClick.AddListener(OnClearClicked);
+            }
 
             PopulateRecipeGuide();
         }
@@ -154,7 +163,8 @@ namespace CuriesCrucible.UI
         {
             if (alchemy != null)
             {
-                alchemy.Brew();
+                if (alchemy.Brew())
+                    GameAudioManager.Instance?.PlayTakeResultSFX();
                 RefreshCauldronUI();
             }
         }

@@ -57,7 +57,10 @@ public class play_ui_manager : MonoBehaviour
         }
     }
 
-    public void keluar(){
+    public void keluar()
+    {
+        Time.timeScale = 1f;
+        CuriesCrucible.Audio.GameAudioManager.Instance?.StopBgmForSceneTransition();
         SceneManager.LoadScene(0);
     }
 

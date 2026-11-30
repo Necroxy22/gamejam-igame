@@ -41,8 +41,12 @@ namespace CuriesCrucible.Gameplay
         [Range(0.75f, 0.95f)]
         public float zoomMultiplier = 0.88f;
 
-        [Tooltip("Kecepatan lerp kamera (unscaled time).")]
+        [Tooltip("Kecepatan lerp kamera (unscaled time). Dipertahankan untuk kompatibilitas Inspector.")]
         public float panSpeed = 6.0f;
+
+        [Tooltip("Durasi transisi pan & zoom kamera SmoothStep (detik, disarankan 1.0f - 1.4f).")]
+        [Range(0.4f, 2.5f)]
+        public float panDuration = 1.15f;
 
         [Tooltip("Jeda waktu (detik) setelah spawn sebelum kamera mulai bergerak, agar zombie masuk terlihat jelas di jalan.")]
         public float spawnDelay = 0.6f;
@@ -81,8 +85,11 @@ namespace CuriesCrucible.Gameplay
 
         Vector3 _originalCamPos;
         float _originalCamSize;
+        Vector3 _panStartPos;
+        float _panStartSize;
         Vector3 _targetCamPos;
         float _targetCamSize;
+        float _panElapsed;
 
         Bounds _arenaBounds;
         bool _hasArenaBounds;
@@ -280,17 +287,21 @@ namespace CuriesCrucible.Gameplay
                     UpdateWaitingDelay();
                     break;
 
-                case SpotlightState.PanningIn:
-                    UpdatePanningIn();
-                    break;
-
                 case SpotlightState.ShowingCard:
                     UpdateShowingCard();
                     break;
+            }
+        }
 
-                case SpotlightState.PanningOut:
-                    UpdatePanningOut();
-                    break;
+        void LateUpdate()
+        {
+            if (_state == SpotlightState.PanningIn)
+            {
+                UpdatePanningInLate();
+            }
+            else if (_state == SpotlightState.PanningOut)
+            {
+                UpdatePanningOutLate();
             }
         }
 
@@ -330,6 +341,9 @@ namespace CuriesCrucible.Gameplay
             // Simpan konfigurasi awal kamera
             _originalCamPos = mainCamera.transform.position;
             _originalCamSize = mainCamera.orthographicSize;
+            _panStartPos = _originalCamPos;
+            _panStartSize = _originalCamSize;
+            _panElapsed = 0f;
 
             // Nonaktifkan sementara CameraRig agar tidak menimpa zoom kamera
             if (cameraRig != null)
@@ -355,7 +369,7 @@ namespace CuriesCrucible.Gameplay
             _state = SpotlightState.PanningIn;
         }
 
-        void UpdatePanningIn()
+        void UpdatePanningInLate()
         {
             if (mainCamera == null)
             {
@@ -371,20 +385,18 @@ namespace CuriesCrucible.Gameplay
                 _targetCamPos = ClampCameraPosition(new Vector3(zPos.x, zPos.y, -10f), _targetCamSize);
             }
 
-            // Gerakkan kamera mendekati target secara halus (unscaledDeltaTime)
-            float dt = Time.unscaledDeltaTime;
-            mainCamera.transform.position = Vector3.Lerp(mainCamera.transform.position, _targetCamPos, dt * panSpeed);
-            mainCamera.orthographicSize = ClampCameraSize(Mathf.Lerp(mainCamera.orthographicSize, _targetCamSize, dt * panSpeed));
+            float duration = Mathf.Max(0.2f, panDuration);
+            _panElapsed += Time.unscaledDeltaTime;
+            float normalizedTime = Mathf.Clamp01(_panElapsed / duration);
+            float eased = Mathf.SmoothStep(0f, 1f, normalizedTime);
 
-            // Kunci posisi kamera agar pinggiran tidak pernah melewati batas arena
-            mainCamera.transform.position = ClampCameraPosition(mainCamera.transform.position, mainCamera.orthographicSize);
+            float nextSize = ClampCameraSize(Mathf.Lerp(_panStartSize, _targetCamSize, eased));
+            Vector3 nextPos = ClampCameraPosition(Vector3.Lerp(_panStartPos, _targetCamPos, eased), nextSize);
 
-            // Jika sudah cukup dekat, tampilkan kartu info
-            float dist = Vector2.Distance(new Vector2(mainCamera.transform.position.x, mainCamera.transform.position.y),
-                                          new Vector2(_targetCamPos.x, _targetCamPos.y));
-            float sizeDiff = Mathf.Abs(mainCamera.orthographicSize - _targetCamSize);
+            mainCamera.orthographicSize = nextSize;
+            mainCamera.transform.position = nextPos;
 
-            if (dist < 0.08f && sizeDiff < 0.08f)
+            if (normalizedTime >= 1f)
             {
                 mainCamera.orthographicSize = ClampCameraSize(_targetCamSize);
                 mainCamera.transform.position = ClampCameraPosition(_targetCamPos, mainCamera.orthographicSize);
@@ -420,7 +432,7 @@ namespace CuriesCrucible.Gameplay
             }
         }
 
-        void UpdatePanningOut()
+        void UpdatePanningOutLate()
         {
             if (mainCamera == null)
             {
@@ -431,18 +443,18 @@ namespace CuriesCrucible.Gameplay
             float safeOriginalSize = ClampCameraSize(_originalCamSize);
             Vector3 safeOriginalPos = ClampCameraPosition(new Vector3(_originalCamPos.x, _originalCamPos.y, -10f), safeOriginalSize);
 
-            float dt = Time.unscaledDeltaTime;
-            mainCamera.transform.position = Vector3.Lerp(mainCamera.transform.position, safeOriginalPos, dt * panSpeed);
-            mainCamera.orthographicSize = ClampCameraSize(Mathf.Lerp(mainCamera.orthographicSize, safeOriginalSize, dt * panSpeed));
+            float duration = Mathf.Max(0.2f, panDuration);
+            _panElapsed += Time.unscaledDeltaTime;
+            float normalizedTime = Mathf.Clamp01(_panElapsed / duration);
+            float eased = Mathf.SmoothStep(0f, 1f, normalizedTime);
 
-            // Kunci posisi kamera agar tidak melewati batas arena selama kembali
-            mainCamera.transform.position = ClampCameraPosition(mainCamera.transform.position, mainCamera.orthographicSize);
+            float nextSize = ClampCameraSize(Mathf.Lerp(_panStartSize, safeOriginalSize, eased));
+            Vector3 nextPos = ClampCameraPosition(Vector3.Lerp(_panStartPos, safeOriginalPos, eased), nextSize);
 
-            float dist = Vector2.Distance(new Vector2(mainCamera.transform.position.x, mainCamera.transform.position.y),
-                                          new Vector2(safeOriginalPos.x, safeOriginalPos.y));
-            float sizeDiff = Mathf.Abs(mainCamera.orthographicSize - safeOriginalSize);
+            mainCamera.orthographicSize = nextSize;
+            mainCamera.transform.position = nextPos;
 
-            if (dist < 0.05f && sizeDiff < 0.05f)
+            if (normalizedTime >= 1f)
             {
                 FinishSpotlight();
             }
@@ -454,6 +466,17 @@ namespace CuriesCrucible.Gameplay
                 return;
 
             HideCardUI();
+            if (mainCamera != null)
+            {
+                _panStartPos = mainCamera.transform.position;
+                _panStartSize = mainCamera.orthographicSize;
+            }
+            else
+            {
+                _panStartPos = _targetCamPos;
+                _panStartSize = _targetCamSize;
+            }
+            _panElapsed = 0f;
             _state = SpotlightState.PanningOut;
         }
 

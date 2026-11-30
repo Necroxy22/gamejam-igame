@@ -2,6 +2,7 @@ using System;
 using CuriesCrucible.Arena25D;
 using CuriesCrucible.Audio;
 using CuriesCrucible.Gameplay;
+using CuriesCrucible.Player;
 using TMPro;
 using UnityEngine;
 using UnityEngine.SceneManagement;
@@ -20,6 +21,8 @@ namespace CuriesCrucible.UI
     [DisallowMultipleComponent]
     public class GameOverPopupController : MonoBehaviour
     {
+        public static GameOverPopupController Instance { get; private set; }
+
         [Header("Popup Game Over (opsional, otomatis dicari di Canvas jika kosong)")]
         [SerializeField] private GameObject gameOverPanel;
         [SerializeField] private TMP_Text timerText;
@@ -35,14 +38,26 @@ namespace CuriesCrucible.UI
         [SerializeField] private string gameplaySceneName = "SampleScene";
         [SerializeField] private string mainMenuSceneName = "Main_Menu";
 
+        [Header("Jeda & Fade-Out Sebelum Panel Muncul")]
+        [SerializeField] private float gameOverPanelDelay = 1.0f;
+
         private float _elapsedTime;
+        private bool _gameOverSequenceStarted;
         private bool _gameOverShown;
+        private float _gameOverDelayTimer;
+        private bool _timerFrozen;
+        private bool _hudForcedHidden;
         private TowerHealthManager _subscribedTower;
         private string _lastHudTimer = string.Empty;
         private string _lastHudWave = string.Empty;
 
+        public float ElapsedTime => _elapsedTime;
+
         private void Awake()
         {
+            if (Instance == null)
+                Instance = this;
+
             ResolvePopupReferences();
             ResolveHudReferences();
             WireButtons();
@@ -66,6 +81,9 @@ namespace CuriesCrucible.UI
 
         private void OnDestroy()
         {
+            if (Instance == this)
+                Instance = null;
+
             if (_subscribedTower != null)
                 _subscribedTower.OnGameOver -= HandleTowerGameOver;
 
@@ -81,24 +99,46 @@ namespace CuriesCrucible.UI
             if (_gameOverShown)
                 return;
 
+            if (_gameOverSequenceStarted)
+            {
+                _gameOverDelayTimer += Time.unscaledDeltaTime;
+                if (_gameOverDelayTimer >= Mathf.Max(0f, gameOverPanelDelay))
+                    PresentGameOverPanel();
+                return;
+            }
+
             SubscribeTower();
 
             TowerHealthManager tower = TowerHealthManager.Instance;
             if (tower != null && (tower.IsGameOver || tower.Health <= 0))
             {
-                ShowGameOver();
+                StartGameOverSequence();
                 return;
             }
 
             bool isTutorialActive = IsTutorialRunning();
             bool isVictory = WaveManager.Instance != null && WaveManager.Instance.IsGameComplete;
 
-            if (!isTutorialActive && !isVictory && Time.timeScale > 0f)
+            if (!isTutorialActive && !isVictory && !_timerFrozen && Time.timeScale > 0f)
             {
                 _elapsedTime += Time.deltaTime;
             }
 
             RefreshHudVisibilityAndTexts(force: false);
+        }
+
+        /// <summary>Hentikan penambahan timer HUD segera (misalnya saat sekuens Ending / Victory dimulai).</summary>
+        public void FreezeHudTimer()
+        {
+            _timerFrozen = true;
+            RefreshHudVisibilityAndTexts(force: true);
+        }
+
+        /// <summary>Sembunyikan paksa Txt_HudTimer &amp; Txt_HudWave saat jeda akhir permainan menuju GameoverPanel / GameEnd.</summary>
+        public void SetHudForcedHidden(bool hidden)
+        {
+            _hudForcedHidden = hidden;
+            RefreshHudVisibilityAndTexts(force: true);
         }
 
         private static bool IsTutorialRunning()
@@ -117,7 +157,8 @@ namespace CuriesCrucible.UI
         {
             ResolveHudReferences();
 
-            bool showHud = !IsTutorialRunning();
+            bool bridgeHidden = GameplayUIBridge.Instance != null && GameplayUIBridge.Instance.IsGameplayHudHidden;
+            bool showHud = !_hudForcedHidden && !bridgeHidden && !IsTutorialRunning();
             if (hudTimerText != null && hudTimerText.gameObject.activeSelf != showHud)
                 hudTimerText.gameObject.SetActive(showHud);
             if (hudWaveText != null && hudWaveText.gameObject.activeSelf != showHud)
@@ -163,15 +204,56 @@ namespace CuriesCrucible.UI
 
         private void HandleTowerGameOver()
         {
-            ShowGameOver();
+            StartGameOverSequence();
         }
 
         public void ShowGameOver()
+        {
+            StartGameOverSequence();
+        }
+
+        private void StartGameOverSequence()
+        {
+            if (_gameOverSequenceStarted || _gameOverShown)
+                return;
+
+            _gameOverSequenceStarted = true;
+            _gameOverDelayTimer = 0f;
+            FreezeHudTimer();
+            SetHudForcedHidden(true);
+
+            ArenaThrowTargeting targeting = FindObjectOfType<ArenaThrowTargeting>();
+            if (targeting != null)
+                targeting.SetInputBlocked(true);
+
+            WizardController wizardCtrl = FindObjectOfType<WizardController>();
+            if (wizardCtrl != null)
+                wizardCtrl.enableInput = false;
+
+            MarieCurieController marieCtrl = FindObjectOfType<MarieCurieController>();
+            if (marieCtrl != null)
+                marieCtrl.enableInput = false;
+
+            GameplayUIBridge bridge = GameplayUIBridge.Instance ?? FindObjectOfType<GameplayUIBridge>();
+            if (bridge != null)
+            {
+                bridge.HideGameplayHUD();
+            }
+
+            float fadeDur = Mathf.Max(0.1f, gameOverPanelDelay);
+            GameAudioManager.Instance?.LockAndFadeOutGameplayBGM(fadeDur);
+
+            if (gameOverPanelDelay <= 0f)
+                PresentGameOverPanel();
+        }
+
+        private void PresentGameOverPanel()
         {
             if (_gameOverShown)
                 return;
 
             _gameOverShown = true;
+            _timerFrozen = true;
 
             ResolvePopupReferences();
             WireButtons();
@@ -191,19 +273,30 @@ namespace CuriesCrucible.UI
             if (gameOverPanel != null)
                 gameOverPanel.SetActive(true);
 
-            GameAudioManager.Instance?.PlayContinueBGM();
+            GameAudioManager.Instance?.PlayGameOverAudio();
         }
 
         public void OnRetryClicked()
         {
             Time.timeScale = 1f;
+            _gameOverSequenceStarted = false;
+            _gameOverShown = false;
+            _gameOverDelayTimer = 0f;
+            SetHudForcedHidden(false);
+            GameplayUIBridge.Instance?.RestoreGameplayHUD();
+            PrologueTutorialManager.Instance?.ResetAfterVictoryCutscene();
             ZombieIntroSpotlight.ResetIntroduced();
+            GameAudioManager.Instance?.StopBgmForSceneTransition();
             SceneManager.LoadScene(gameplaySceneName);
         }
 
         public void OnExitClicked()
         {
             Time.timeScale = 1f;
+            _gameOverSequenceStarted = false;
+            _gameOverShown = false;
+            _gameOverDelayTimer = 0f;
+            GameAudioManager.Instance?.StopBgmForSceneTransition();
             SceneManager.LoadScene(mainMenuSceneName);
         }
 

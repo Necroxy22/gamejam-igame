@@ -178,6 +178,7 @@ namespace CuriesCrucible.Arena25D
         readonly List<Splash> _splashes = new List<Splash>(8);
 
         Camera _camera;
+        Arena25DCameraRig _cameraRig;
         Transform _projectileContainer;
         CuriesCrucible.Gameplay.GameplayUIBridge _uiBridge;
         float _nextThrowTime;
@@ -185,6 +186,8 @@ namespace CuriesCrucible.Arena25D
         Vector2 _aimPoint;
         bool _aimValid;
         bool _inputBlocked;
+        int _lastViewportWidth = -1;
+        int _lastViewportHeight = -1;
 
         public void SetInputBlocked(bool blocked)
         {
@@ -390,8 +393,25 @@ namespace CuriesCrucible.Arena25D
             if (_camera == null)
                 _camera = arenaCamera != null ? arenaCamera : Camera.main;
 
-            if (_camera == null)
+            if (_camera == null || Screen.width <= 0 || Screen.height <= 0)
+            {
+                _aimValid = false;
+                if (reticle != null)
+                    reticle.enabled = false;
                 return;
+            }
+
+            // Sinkronisasi framing kamera seketika pada frame transisi Fullscreen / resize browser
+            // sebelum konversi ScreenToWorldPoint agar koordinat lemparan tidak meleset 1 frame pun.
+            if (Screen.width != _lastViewportWidth || Screen.height != _lastViewportHeight)
+            {
+                _lastViewportWidth = Screen.width;
+                _lastViewportHeight = Screen.height;
+                if (_cameraRig == null)
+                    _cameraRig = _camera.GetComponent<Arena25DCameraRig>();
+                if (_cameraRig != null)
+                    _cameraRig.ForceRefreshFraming();
+            }
 
             // Pastikan roadCollider terisi
             if (roadCollider == null)
@@ -401,8 +421,19 @@ namespace CuriesCrucible.Arena25D
                     roadCollider = roadGo.GetComponent<Collider2D>();
             }
 
-            // Konversi posisi mouse ke koordinat dunia dengan Z terkunci sesuai jarak kamera
+            // Konversi posisi mouse ke koordinat dunia dengan validasi batas viewport (aman saat transisi fullscreen)
             Vector3 screenPos = Input.mousePosition;
+            if (float.IsNaN(screenPos.x) || float.IsNaN(screenPos.y) ||
+                float.IsInfinity(screenPos.x) || float.IsInfinity(screenPos.y) ||
+                screenPos.x < 0f || screenPos.x > Screen.width ||
+                screenPos.y < 0f || screenPos.y > Screen.height)
+            {
+                _aimValid = false;
+                if (reticle != null)
+                    reticle.enabled = false;
+                return;
+            }
+
             screenPos.z = Mathf.Abs(_camera.transform.position.z);
             Vector2 worldPoint = _camera.ScreenToWorldPoint(screenPos);
             Vector2 hitPoint = worldPoint;

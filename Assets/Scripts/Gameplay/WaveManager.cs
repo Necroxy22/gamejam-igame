@@ -69,8 +69,8 @@ namespace CuriesCrucible.Gameplay
     {
         public static WaveManager Instance { get; private set; }
 
-        /// <summary>Durasi patokan satu wave (detik): 1 menit 20 detik.</summary>
-        public const float ReferenceWaveDuration = 80f;
+        /// <summary>Durasi patokan satu wave (detik): 40 detik.</summary>
+        public const float ReferenceWaveDuration = 40f;
 
         /// <summary>Jarak waktu minimum absolut antar-spawn (detik).</summary>
         public const float MinSpawnIntervalFloor = 3.5f;
@@ -91,6 +91,9 @@ namespace CuriesCrucible.Gameplay
         /// <summary>Terpanggil setiap kali zombie baru berhasil di-spawn.</summary>
         public static event Action<ZombieChemicalEntity> OnZombieSpawned;
 
+        /// <summary>Terpanggil sekali saat wave terakhir (termasuk Boss) selesai dan semua musuh habis.</summary>
+        public event Action OnAllWavesCompleted;
+
         [Header("Jadwal")]
         public bool autoStart = true;
         [Tooltip("Waktu tunggu awal sebelum wave pertama dimulai (detik).")]
@@ -98,19 +101,19 @@ namespace CuriesCrucible.Gameplay
         [Tooltip("Jeda tenang antar-wave setelah semua zombie di wave sebelumnya dikalahkan (detik, default 4.5f, rentang disarankan 4-5 detik).")]
         public float betweenWaveDelay = 4.5f;
 
-        [Header("Sinkronisasi Durasi Wave dengan Lagu")]
-        [Tooltip("Gunakan panjang clip BGM wave yang aktif sebagai durasi wave. Jika clip lebih pendek/panjang ekstrem, durasi dikembalikan ke 80 detik.")]
-        public bool syncWaveDurationWithMusic = true;
-        [Tooltip("Durasi patokan wave bila clip BGM tidak tersedia (detik, default 80f = 1 menit 20 detik).")]
+        [Header("Durasi Wave")]
+        [Tooltip("Jika true, durasi wave mengikuti panjang clip BGM. Default false agar tiap wave konsisten 40 detik.")]
+        public bool syncWaveDurationWithMusic = false;
+        [Tooltip("Durasi tiap wave (detik, default 40f).")]
         [Min(20f)] public float fallbackWaveDuration = ReferenceWaveDuration;
-        [Tooltip("Batas toleransi: bila durasi clip di luar rentang [80 x toleransiMinimum, 80 x toleransiMaksimum] detik, dipakai durasi patokan 80 detik.")]
+        [Tooltip("Batas toleransi rasio minimum jika syncWaveDurationWithMusic diaktifkan.")]
         [Min(0.1f)] public float minClipDurationRatio = 0.55f;
-        [Tooltip("Batas toleransi atas terhadap 80 detik (1.35 => clip maksimal ~108 detik dianggap pas untuk satu wave).")]
+        [Tooltip("Batas toleransi rasio maksimum jika syncWaveDurationWithMusic diaktifkan.")]
         [Min(1f)] public float maxClipDurationRatio = 1.35f;
 
         [Header("Pacing Spawn (Anti-Spam)")]
-        [Tooltip("Jarak waktu minimum antar-spawn pada Wave 1 (detik, default 6.0f, santai).")]
-        [Min(MinSpawnIntervalFloor)] public float wave1SpawnInterval = 6.0f;
+        [Tooltip("Jarak waktu minimum antar-spawn pada Wave 1 (detik, default 5.5f, seimbang untuk 40 detik).")]
+        [Min(MinSpawnIntervalFloor)] public float wave1SpawnInterval = 5.5f;
         [Tooltip("Jarak waktu minimum antar-spawn pada wave terakhir (detik, default 4.0f; tidak boleh di bawah 3.5s).")]
         [Min(MinSpawnIntervalFloor)] public float finalWaveSpawnInterval = 4.0f;
         [Tooltip("Jarak antar-spawn tidak pernah melebihi nilai ini (detik, default 12f). Menjaga ritme tetap hidup bila jumlah zombie wave sedikit.")]
@@ -121,8 +124,8 @@ namespace CuriesCrucible.Gameplay
         [Tooltip("Batas maksimal zombie yang boleh hidup bersamaan di arena (default 5). Jika tercapai, jadwal spawn digeser, bukan di-burst.")]
         public int maxAliveEnemies = 5;
 
-        [Tooltip("Jeda tenang di awal wave sebelum zombie pertama muncul (detik, default 3.5f).")]
-        [Min(0.5f)] public float firstSpawnDelay = 3.5f;
+        [Tooltip("Jeda tenang di awal wave sebelum zombie pertama muncul (detik, default 2.5f).")]
+        [Min(0.5f)] public float firstSpawnDelay = 2.5f;
 
         [Header("Debug")]
         [Tooltip("Tampilkan jadwal spawn (interval & waktu) ke Console saat wave dimulai.")]
@@ -245,7 +248,8 @@ namespace CuriesCrucible.Gameplay
 
         void HandleTowerGameOver()
         {
-            GameAudioManager.Instance?.PlayContinueBGM();
+            ResetSpawningState();
+            GameAudioManager.Instance?.LockAndFadeOutGameplayBGM(1.0f);
         }
 
         void OnDestroy()
@@ -278,7 +282,6 @@ namespace CuriesCrucible.Gameplay
             if (autoStart)
             {
                 _nextWaveTimer = Mathf.Max(0.5f, initialDelay);
-                GameAudioManager.Instance?.PlayMenuBGM();
             }
         }
 
@@ -366,6 +369,9 @@ namespace CuriesCrucible.Gameplay
         {
             ResolveReferences();
             SanitizeTuning();
+
+            if (IsGameComplete || (tower != null && tower.IsGameOver))
+                return;
 
             if (waves == null || waves.Count == 0)
             {
@@ -798,15 +804,54 @@ namespace CuriesCrucible.Gameplay
             {
                 IsGameComplete = true;
                 Debug.Log("[Wave] SEMUA WAVE SELESAI - menara bertahan!");
-                GameAudioManager.Instance?.PlayEndingBGM();
+                OnAllWavesCompleted?.Invoke();
+
+                PrologueTutorialManager cutscene = PrologueTutorialManager.Instance ?? FindObjectOfType<PrologueTutorialManager>();
+                if (cutscene != null)
+                {
+                    cutscene.StartVictoryCutscene();
+                }
+                else
+                {
+                    GameAudioManager.Instance?.LockAndFadeOutGameplayBGM(1.0f);
+
+                    CuriesCrucible.UI.GameEndPanel gameEndPanel =
+                        CuriesCrucible.UI.GameEndPanel.Instance ??
+                        FindObjectOfType<CuriesCrucible.UI.GameEndPanel>(true);
+                    if (gameEndPanel != null)
+                    {
+                        gameEndPanel.BeginVictoryWithDelay(1.0f);
+                        return;
+                    }
+
+                    CuriesCrucible.UI.EndingVictoryPopupController victoryPopup =
+                        CuriesCrucible.UI.EndingVictoryPopupController.Instance ??
+                        FindObjectOfType<CuriesCrucible.UI.EndingVictoryPopupController>();
+                    if (victoryPopup == null)
+                    {
+                        Canvas targetCanvas = FindObjectOfType<Canvas>();
+                        GameObject host = targetCanvas != null ? targetCanvas.gameObject : gameObject;
+                        victoryPopup = host.AddComponent<CuriesCrucible.UI.EndingVictoryPopupController>();
+                    }
+                    victoryPopup.ShowVictory();
+                }
                 return;
             }
 
             _waitingForNextWave = true;
             _nextWaveTimer = Mathf.Clamp(betweenWaveDelay, 4f, 5f);
 
-            // Jeda antar-wave / interlude (crafting ramuan) — crossfade halus 2 detik.
-            GameAudioManager.Instance?.PlayInterludeBGM();
+            // Fade-out satu kali saat wave selesai bila wave berikutnya memakai BGM berbeda.
+            // Jika wave berikutnya memakai klip BGM yang sama (mis. Wave 3 -> 4), biarkan terus berputar mulus.
+            if (GameAudioManager.Instance != null)
+            {
+                AudioClip currentClip = GameAudioManager.Instance.GetWaveMusicClip(CurrentWaveIndex + 1);
+                AudioClip nextClip = GameAudioManager.Instance.GetWaveMusicClip(CurrentWaveIndex + 2);
+                if (nextClip == null || nextClip != currentClip)
+                {
+                    GameAudioManager.Instance.StopBGM(GameAudioManager.Instance.crossfadeDuration);
+                }
+            }
         }
 
         void HandleZombieRemoved(ZombieChemicalEntity zombie)

@@ -63,10 +63,19 @@ namespace CuriesCrucible.Arena25D
         public float minZoomOffset = -1.6f;
         [Tooltip("Batas offset zoom maksimum (positif = zoom out).")]
         public float maxZoomOffset = 1.6f;
+        [Tooltip("Durasi transisi halus scroll zoom kamera (detik).")]
+        [Range(0.05f, 1.0f)]
+        public float scrollZoomSmoothDuration = 0.25f;
 
         Camera _camera;
         float _zoomOffset;
+        float _targetZoomOffset;
+        float _zoomStartOffset;
+        float _zoomTransitionElapsed;
+        bool _isZoomAnimating;
         bool _isQuitting;
+        int _lastScreenWidth = -1;
+        int _lastScreenHeight = -1;
 
         void OnApplicationQuit()
         {
@@ -80,17 +89,60 @@ namespace CuriesCrucible.Arena25D
 
             CacheCamera();
             ResolveArenaBackground();
+            ForceRefreshFraming();
+        }
+
+        /// <summary>
+        /// Sinkronisasi instan framing kamera & batas BG_Arena saat ukuran layar / mode fullscreen WebGL berubah.
+        /// </summary>
+        public void ForceRefreshFraming()
+        {
+            if (Screen.width <= 0 || Screen.height <= 0)
+                return;
+
+            _lastScreenWidth = Screen.width;
+            _lastScreenHeight = Screen.height;
             Apply();
+            ApplyBoundsAndZLock();
         }
 
         void Update()
         {
-            HandleScrollZoom();
+            if (Application.isPlaying)
+            {
+                if (Screen.width > 0 && Screen.height > 0 &&
+                    (Screen.width != _lastScreenWidth || Screen.height != _lastScreenHeight))
+                {
+                    ForceRefreshFraming();
+                }
+
+                HandleScrollZoom();
+                return;
+            }
+
+            _zoomOffset = _targetZoomOffset;
+            _isZoomAnimating = false;
             Apply();
         }
 
         void LateUpdate()
         {
+            if (Application.isPlaying && _isZoomAnimating)
+            {
+                _zoomTransitionElapsed += Time.unscaledDeltaTime;
+                float duration = Mathf.Max(0.05f, scrollZoomSmoothDuration);
+                float normalizedTime = Mathf.Clamp01(_zoomTransitionElapsed / duration);
+                float eased = Mathf.SmoothStep(0f, 1f, normalizedTime);
+                _zoomOffset = Mathf.Lerp(_zoomStartOffset, _targetZoomOffset, eased);
+
+                if (normalizedTime >= 1f)
+                {
+                    _zoomOffset = _targetZoomOffset;
+                    _isZoomAnimating = false;
+                }
+            }
+
+            Apply();
             ApplyBoundsAndZLock();
         }
 
@@ -107,7 +159,10 @@ namespace CuriesCrucible.Arena25D
             if (Mathf.Abs(scroll) < 0.01f)
                 return;
 
-            _zoomOffset = Mathf.Clamp(_zoomOffset - scroll * scrollZoomStep, minZoomOffset, maxZoomOffset);
+            _zoomStartOffset = _zoomOffset;
+            _targetZoomOffset = Mathf.Clamp(_targetZoomOffset - scroll * scrollZoomStep, minZoomOffset, maxZoomOffset);
+            _zoomTransitionElapsed = 0f;
+            _isZoomAnimating = true;
             CuriesCrucible.Audio.GameAudioManager.Instance?.PlayCameraZoomSFX();
         }
 
@@ -158,6 +213,9 @@ namespace CuriesCrucible.Arena25D
 
         void Apply()
         {
+            if (Screen.width <= 0 || Screen.height <= 0)
+                return;
+
             if (_camera == null)
             {
                 CacheCamera();
@@ -185,6 +243,9 @@ namespace CuriesCrucible.Arena25D
 
         void ApplyBoundsAndZLock()
         {
+            if (Screen.width <= 0 || Screen.height <= 0)
+                return;
+
             if (_camera == null)
             {
                 CacheCamera();
@@ -273,8 +334,11 @@ namespace CuriesCrucible.Arena25D
 
         float GetAspect()
         {
-            if (_camera != null && _camera.targetTexture != null)
+            if (_camera != null && _camera.targetTexture != null && _camera.targetTexture.height > 0)
                 return Mathf.Max(0.01f, _camera.targetTexture.width / (float)_camera.targetTexture.height);
+
+            if (_camera != null && _camera.pixelWidth > 0 && _camera.pixelHeight > 0)
+                return Mathf.Max(0.01f, _camera.pixelWidth / (float)_camera.pixelHeight);
 
             return Mathf.Max(0.01f, Screen.width / (float)Mathf.Max(1, Screen.height));
         }

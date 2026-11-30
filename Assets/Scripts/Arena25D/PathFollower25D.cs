@@ -47,8 +47,14 @@ namespace CuriesCrucible.Arena25D
         public float farScale = Arena25DMath.DefaultFarScale;
         public float baseScale = 1f;
 
-        [Tooltip("Pengali skala dari sistem mutasi zombie (1 = normal, 1.3 = mutasi besar).")]
+        [Tooltip("Pengali skala dari sistem mutasi zombie (1 = normal, maks 1.15).")]
         public float mutationScale = 1f;
+
+        [Tooltip("Batas minimum pengali skala efektif (baseScale * mutationScale).")]
+        public float minEffectiveScale = 0.65f;
+
+        [Tooltip("Batas maksimum pengali skala efektif (baseScale * mutationScale) agar monster tidak membesar berlebihan.")]
+        public float maxEffectiveScale = 0.95f;
 
         [Header("Sorting")]
         [Tooltip("Offset sorting order tambahan (0 = pakai rumus -Y * 100).")]
@@ -428,11 +434,13 @@ namespace CuriesCrucible.Arena25D
             float perspective = Arena25DMath.PerspectiveScale(
                 worldY, perspectiveBottomY, perspectiveTopY, nearScale, farScale);
 
-            float scale = perspective * baseScale * mutationScale;
+            float effectiveBase = Mathf.Clamp(baseScale * mutationScale, minEffectiveScale, maxEffectiveScale);
+            float scale = perspective * effectiveBase;
             if (float.IsNaN(_lastScale) || Mathf.Abs(scale - _lastScale) > 0.0001f)
             {
                 _lastScale = scale;
-                transform.localScale = new Vector3(scale, scale, 1f);
+                float signX = transform.localScale.x < 0f ? -1f : 1f;
+                transform.localScale = new Vector3(scale * signX, scale, 1f);
             }
 
             int sortingOrder = Arena25DMath.SortingOrderByY(worldY, sortingOrderBias);

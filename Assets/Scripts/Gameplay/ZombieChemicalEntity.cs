@@ -905,17 +905,24 @@ namespace CuriesCrucible.Gameplay
         // Mutasi (dipanggil WaveManager / sistem mutasi)
         // ------------------------------------------------------------------
 
-        /// <summary>Mutasi: badan membesar, HP naik 50%.</summary>
+        /// <summary>Mutasi: badan membesar proporsional (maks 1.15x), HP naik 50%.</summary>
         public void Mutate_Enlarge()
         {
-            // PathFollower25D menulis localScale tiap frame, jadi skala mutasi harus lewat baseScale.
+            // PathFollower25D menulis localScale tiap frame, jadi skala mutasi harus lewat mutationScale.
             if (follower == null)
                 follower = GetComponent<PathFollower25D>();
 
             if (follower != null)
-                follower.baseScale *= 1.3f;
+            {
+                follower.mutationScale = Mathf.Clamp(follower.mutationScale * 1.12f, 0.8f, 1.15f);
+            }
             else
-                transform.localScale *= 1.3f;
+            {
+                Vector3 ls = transform.localScale;
+                float signX = ls.x < 0f ? -1f : 1f;
+                float clampedMag = Mathf.Min(Mathf.Abs(ls.y) * 1.12f, 1.15f);
+                transform.localScale = new Vector3(clampedMag * signX, clampedMag, ls.z);
+            }
 
             maxHealth = Mathf.RoundToInt(maxHealth * 1.5f);
             _health = maxHealth;

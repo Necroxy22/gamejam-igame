@@ -5,11 +5,12 @@ using UnityEngine.SceneManagement;
 namespace CuriesCrucible.Audio
 {
     /// <summary>
-    /// Singleton Audio Manager untuk mengelola BGM (smooth crossfade dua-source) dan SFX (random pitch & variation).
+    /// Singleton Audio Manager untuk mengelola BGM (smooth crossfade dua-source dengan loop aktif)
+    /// dan SFX (random pitch &amp; variation).
     ///
-    /// BGM wave diputar TANPA loop: satu lagu mengiringi satu wave dari awal hingga akhir.
-    /// Bila lagu lebih dulu habis dari wave, lagu di-fade-out lembut di detik-detik terakhir
-    /// (tidak pernah terpotong paksa di tengah jalan).
+    /// BGM selalu diputar dengan loop = true agar tidak pernah mati mendadak di tengah wave.
+    /// Transisi antar trek menggunakan dual-AudioSource crossfade berbasis Update + Time.unscaledDeltaTime
+    /// tanpa Coroutine.
     /// </summary>
     [DisallowMultipleComponent]
     public class GameAudioManager : MonoBehaviour
@@ -17,7 +18,7 @@ namespace CuriesCrucible.Audio
         public static GameAudioManager Instance { get; private set; }
 
         /// <summary>Durasi cross-fade baku antar lagu (detik).</summary>
-        public const float DefaultCrossfadeDuration = 2.0f;
+        public const float DefaultCrossfadeDuration = 1.25f;
 
         /// <summary>Durasi fade-out lembut di akhir lagu non-loop (detik).</summary>
         public const float EndOfTrackFadeOut = 1.0f;
@@ -36,12 +37,15 @@ namespace CuriesCrucible.Audio
         [Range(0f, 1f)] public float bgmVolume = 1.0f;
         [Range(0f, 1f)] public float sfxVolume = 1.0f;
 
-        [Tooltip("Durasi transisi cross-fade antar lagu (detik, baku 2.0f).")]
+        [Tooltip("Durasi transisi cross-fade antar lagu (detik, disarankan 1.0f - 1.5f).")]
         [Min(0.1f)] public float crossfadeDuration = DefaultCrossfadeDuration;
 
         [Header("BGM Tracks")]
-        [Tooltip("Musik Menu / Persiapan (PotionMenu / simplechemistry).")]
+        [Tooltip("Musik Menu Utama (PotionMenu).")]
         public AudioClip menuMusic;
+
+        [Tooltip("Musik Prolog / Tutorial di awal SampleScene (simplechemistry).")]
+        public AudioClip prologueMusic;
 
         [Tooltip("Musik pertempuran Wave 1 (MariePOTIONWave1).")]
         public AudioClip wave1Music;
@@ -63,6 +67,11 @@ namespace CuriesCrucible.Audio
 
         [Tooltip("Musik kekalahan / continue saat menara hancur (MariePOTIONContinue).")]
         public AudioClip continueMusic;
+
+        [Header("Audio Akhir Permainan (Game Over & Game End)")]
+        [SerializeField] private AudioClip gameOverClip;
+        [SerializeField] private AudioClip gameEndClip;
+        [Range(0f, 1f)] [SerializeField] private float endResultVolume = 1f;
 
         [Header("SFX Clustered Audio Clips")]
         [Tooltip("Variasi suara lempar ramuan (throw1, throw2).")]
@@ -104,6 +113,7 @@ namespace CuriesCrucible.Audio
         enum BgmTransitionMode
         {
             None,
+            WaitingClipLoad,
             Crossfade,
             FadeOut
         }
@@ -111,9 +121,26 @@ namespace CuriesCrucible.Audio
         BgmTransitionMode _transitionMode = BgmTransitionMode.None;
         AudioSource _transitionFrom;
         AudioSource _transitionTo;
+        AudioSource _endResultSource;
+        AudioClip _waitingCrossfadeClip;
+        float _waitingCrossfadeDuration;
         float _transitionFromStartVol;
+        float _transitionToStartVol;
+        float _fadeOutStartVolA;
+        float _fadeOutStartVolB;
         float _transitionElapsed;
         float _transitionDuration;
+
+        enum EndResultAudioKind
+        {
+            None,
+            GameOver,
+            GameEnd
+        }
+
+        EndResultAudioKind _playedEndResultKind = EndResultAudioKind.None;
+        bool _endResultAudioLocked;
+        bool _lastFullscreenState;
 
         void Awake()
         {
@@ -123,7 +150,9 @@ namespace CuriesCrucible.Audio
                 // salin seluruh referensi clip dari AudioManager scene ini sebelum menghancurkan duplikatnya.
                 if (Instance.CopyMissingClipsFrom(this))
                 {
-                    Instance.HandleSceneBGM(SceneManager.GetActiveScene().name);
+                    Instance.PreloadAllAudioClips();
+                    if (!Instance.IsAnyBgmPlaying() && Instance._transitionMode == BgmTransitionMode.None)
+                        Instance.HandleSceneBGM(SceneManager.GetActiveScene().name);
                 }
 
                 Destroy(gameObject);
@@ -133,12 +162,63 @@ namespace CuriesCrucible.Audio
             Instance = this;
             DontDestroyOnLoad(gameObject);
 
+            _lastFullscreenState = Screen.fullScreen;
+            EnsureCursorUnlocked();
+
             EnsureAudioSources();
             LoadVolumeSettings();
 
 #if UNITY_EDITOR
             AutoAssignClipsFromProject();
 #endif
+            PreloadAllAudioClips();
+        }
+
+        /// <summary>
+        /// Preload seluruh BGM dan SFX saat inisialisasi agar tidak terjadi dekompresi sinkron / stutter
+        /// pada frame yang sama saat kamera sedang melakukan zoom atau transisi BGM dimulai.
+        /// </summary>
+        public void PreloadAllAudioClips()
+        {
+            PreloadClip(menuMusic);
+            PreloadClip(prologueMusic);
+            PreloadClip(wave1Music);
+            PreloadClip(wave2Music);
+            PreloadClip(wave3And4Music);
+            PreloadClip(wave5Music);
+            PreloadClip(interludeMusic);
+            PreloadClip(endingMusic);
+            PreloadClip(continueMusic);
+            PreloadClip(gameOverClip);
+            PreloadClip(gameEndClip);
+
+            PreloadClip(buttonClickClip);
+            PreloadClip(sfxCameraZoom);
+            PreloadClip(sfxButtonClick);
+            PreloadClip(sfxPlaceIngredient);
+            PreloadClip(sfxTakeIngredient);
+            PreloadClip(sfxTakeResult);
+
+            if (throwClips != null)
+            {
+                for (int i = 0; i < throwClips.Length; i++)
+                    PreloadClip(throwClips[i]);
+            }
+
+            if (glassBreakClips != null)
+            {
+                for (int i = 0; i < glassBreakClips.Length; i++)
+                    PreloadClip(glassBreakClips[i]);
+            }
+        }
+
+        static void PreloadClip(AudioClip clip)
+        {
+            if (clip == null)
+                return;
+
+            if (clip.loadState == AudioDataLoadState.Unloaded)
+                clip.LoadAudioData();
         }
 
         bool CopyMissingClipsFrom(GameAudioManager source)
@@ -149,6 +229,7 @@ namespace CuriesCrucible.Audio
             bool copiedAny = false;
 
             if (menuMusic == null && source.menuMusic != null) { menuMusic = source.menuMusic; copiedAny = true; }
+            if (prologueMusic == null && source.prologueMusic != null) { prologueMusic = source.prologueMusic; copiedAny = true; }
             if (wave1Music == null && source.wave1Music != null) { wave1Music = source.wave1Music; copiedAny = true; }
             if (wave2Music == null && source.wave2Music != null) { wave2Music = source.wave2Music; copiedAny = true; }
             if (wave3And4Music == null && source.wave3And4Music != null) { wave3And4Music = source.wave3And4Music; copiedAny = true; }
@@ -156,6 +237,8 @@ namespace CuriesCrucible.Audio
             if (interludeMusic == null && source.interludeMusic != null) { interludeMusic = source.interludeMusic; copiedAny = true; }
             if (endingMusic == null && source.endingMusic != null) { endingMusic = source.endingMusic; copiedAny = true; }
             if (continueMusic == null && source.continueMusic != null) { continueMusic = source.continueMusic; copiedAny = true; }
+            if (gameOverClip == null && source.gameOverClip != null) { gameOverClip = source.gameOverClip; copiedAny = true; }
+            if (gameEndClip == null && source.gameEndClip != null) { gameEndClip = source.gameEndClip; copiedAny = true; }
 
             if ((throwClips == null || throwClips.Length == 0) && source.throwClips != null && source.throwClips.Length > 0)
             {
@@ -198,8 +281,21 @@ namespace CuriesCrucible.Audio
 
         void OnApplicationFocus(bool hasFocus)
         {
-            if (!hasFocus)
-                FlushPlayerPrefs();
+            if (hasFocus)
+            {
+                EnsureCursorUnlocked();
+                return;
+            }
+
+            FlushPlayerPrefs();
+        }
+
+        static void EnsureCursorUnlocked()
+        {
+            if (Cursor.lockState != CursorLockMode.None)
+                Cursor.lockState = CursorLockMode.None;
+            if (!Cursor.visible)
+                Cursor.visible = true;
         }
 
         void Start()
@@ -209,17 +305,23 @@ namespace CuriesCrucible.Audio
 
         void OnSceneLoaded(Scene scene, LoadSceneMode mode)
         {
+            StopEndResultAudioImmediate();
             HandleSceneBGM(scene.name);
         }
 
         /// <summary>
-        /// BGM non-loop: saat lagu mendekati akhir, volume diturunkan lembut (fade-out natural)
-        /// sehingga lagu selesai dengan tenang, tidak terpotong paksa.
-        /// Sekaligus menangani unlock Autoplay WebGL &amp; debounce PlayerPrefs.Save().
+        /// Menangani unlock Autoplay WebGL, debounce PlayerPrefs.Save(), dan transisi
+        /// fade-in / fade-out / crossfade BGM berbasis Time.unscaledDeltaTime (tanpa Coroutine).
         /// </summary>
         void Update()
         {
             float dt = Time.unscaledDeltaTime;
+
+            if (Screen.fullScreen != _lastFullscreenState)
+            {
+                _lastFullscreenState = Screen.fullScreen;
+                EnsureCursorUnlocked();
+            }
 
             UpdateWebGLAudioUnlock();
             UpdatePrefsSaveDebounce(dt);
@@ -227,11 +329,7 @@ namespace CuriesCrucible.Audio
             if (_transitionMode != BgmTransitionMode.None)
             {
                 UpdateBgmTransition(dt);
-                return;
             }
-
-            ApplyEndOfTrackFade(bgmSource);
-            ApplyEndOfTrackFade(bgmSourceB);
         }
 
         void UpdateWebGLAudioUnlock()
@@ -261,7 +359,7 @@ namespace CuriesCrucible.Audio
             if (needsRestart)
             {
                 EnsureAudioSources();
-                StopAllBgmImmediate();
+                StopAllBgmImmediate(clearPending: false);
                 BeginCrossfade(clipToResume, Mathf.Min(0.6f, Mathf.Max(0.1f, crossfadeDuration)));
             }
         }
@@ -281,15 +379,59 @@ namespace CuriesCrucible.Audio
             return t;
         }
 
-        void StopAllBgmImmediate()
+        bool IsClipPlayingOnAnySource(AudioClip clip)
+        {
+            if (clip == null)
+                return false;
+
+            return (bgmSource != null && bgmSource.isPlaying && bgmSource.clip == clip) ||
+                   (bgmSourceB != null && bgmSourceB.isPlaying && bgmSourceB.clip == clip);
+        }
+
+        /// <summary>
+        /// Menghentikan seluruh BGM secara instan dan mereset posisi lagu ke detik 0 (time = 0f)
+        /// agar BGM dari scene sebelumnya tidak bocor saat pindah scene / RETRY.
+        /// </summary>
+        public void StopBgmForSceneTransition()
+        {
+            StopEndResultAudioImmediate();
+            StopAllBgmImmediate(clearPending: true);
+            StopExternalMenuAudio();
+        }
+
+        void StopEndResultAudioImmediate()
+        {
+            _endResultAudioLocked = false;
+            _playedEndResultKind = EndResultAudioKind.None;
+
+            if (_endResultSource != null)
+            {
+                _endResultSource.Stop();
+                if (_endResultSource.clip != null)
+                    _endResultSource.time = 0f;
+                _endResultSource.clip = null;
+                _endResultSource.volume = 0f;
+            }
+        }
+
+        void StopAllBgmImmediate(bool clearPending = true)
         {
             _transitionMode = BgmTransitionMode.None;
             _transitionFrom = null;
             _transitionTo = null;
+            _waitingCrossfadeClip = null;
+
+            if (clearPending)
+            {
+                _pendingBgmClip = null;
+                _pendingBgmRetry = false;
+            }
 
             if (bgmSource != null)
             {
                 bgmSource.Stop();
+                if (bgmSource.clip != null)
+                    bgmSource.time = 0f;
                 bgmSource.clip = null;
                 bgmSource.volume = 0f;
             }
@@ -297,6 +439,8 @@ namespace CuriesCrucible.Audio
             if (bgmSourceB != null)
             {
                 bgmSourceB.Stop();
+                if (bgmSourceB.clip != null)
+                    bgmSourceB.time = 0f;
                 bgmSourceB.clip = null;
                 bgmSourceB.volume = 0f;
             }
@@ -345,16 +489,87 @@ namespace CuriesCrucible.Audio
         {
             if (sceneName == "Main_Menu" || sceneName == "Credits")
             {
-                PlayMenuBGM();
+                StopExternalMenuAudio();
+                PlayBGM(menuMusic, forceRestart: sceneName == "Main_Menu" && !IsClipPlayingOnAnySource(menuMusic));
             }
             else if (sceneName == "SampleScene")
             {
-                // Jika WaveManager ada di scene, WaveManager.Start() yang memainkan MenuBGM saat prolog/persiapan
-                // dan PlayWaveBGM(1) saat Wave 1 benar-benar dimulai (mencegah double crossfade saat load scene).
+                // Pisahkan total BGM Main_Menu dengan SampleScene: hentikan & reset time = 0f lagu sebelumnya,
+                // lalu mulai BGM prolog/tutorial (simplechemistry) dari awal dengan fade-in mulus.
+                StopExternalMenuAudio();
+                StopAllBgmImmediate(clearPending: true);
+
                 if (FindObjectOfType<CuriesCrucible.Gameplay.WaveManager>() != null)
-                    PlayMenuBGM();
+                {
+                    PlayPrologueBGM(forceRestart: true);
+                }
                 else
-                    PlayWaveBGM(1);
+                {
+                    PlayBGM(GetWaveMusicClip(1), forceRestart: true);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Menghentikan / fade-out mulus apabila menuMusic sedang diputar atau tertunda.
+        /// Aman dipanggil berulang saat pindah scene karena tidak me-restart fade yang sudah berjalan.
+        /// </summary>
+        public void StopMenuBGM(float fadeDuration = 0.5f)
+        {
+            if (_pendingBgmClip == menuMusic)
+            {
+                _pendingBgmClip = null;
+                _pendingBgmRetry = false;
+            }
+
+            if (_waitingCrossfadeClip == menuMusic)
+            {
+                _waitingCrossfadeClip = null;
+                if (_transitionMode == BgmTransitionMode.WaitingClipLoad)
+                    _transitionMode = BgmTransitionMode.None;
+            }
+
+            bool menuPlayingOnA = bgmSource != null && bgmSource.isPlaying && (menuMusic == null || bgmSource.clip == menuMusic);
+            bool menuPlayingOnB = bgmSourceB != null && bgmSourceB.isPlaying && (menuMusic == null || bgmSourceB.clip == menuMusic);
+
+            if (!menuPlayingOnA && !menuPlayingOnB)
+                return;
+
+            // Jika sudah dalam proses fade-out tanpa target BGM baru, biarkan fade-out selesai mulus.
+            if (_transitionMode == BgmTransitionMode.FadeOut)
+                return;
+
+            if (fadeDuration <= 0.01f)
+                StopAllBgmImmediate();
+            else
+                StopBGM(fadeDuration);
+        }
+
+        /// <summary>
+        /// Hentikan dan bersihkan AudioSource eksternal (mis. Persistentmusic / AudioSource bawaan Main_Menu)
+        /// yang bukan milik GameAudioManager agar tidak bocor antar-scene.
+        /// </summary>
+        public void StopExternalMenuAudio()
+        {
+            AudioSource[] allSources = FindObjectsOfType<AudioSource>(true);
+            for (int i = 0; i < allSources.Length; i++)
+            {
+                AudioSource src = allSources[i];
+                if (src == null || src.gameObject == gameObject)
+                    continue;
+
+                bool isMenuClip = menuMusic != null && src.clip == menuMusic;
+                bool isPersistentMenuObj = src.gameObject.name.IndexOf("Audio Source", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                           src.GetComponent("Persistentmusic") != null;
+
+                if (isMenuClip || isPersistentMenuObj)
+                {
+                    src.Stop();
+                    src.playOnAwake = false;
+                    src.enabled = false;
+                    if (src.gameObject.scene.name == "DontDestroyOnLoad")
+                        Destroy(src.gameObject);
+                }
             }
         }
 
@@ -363,10 +578,10 @@ namespace CuriesCrucible.Audio
             bgmVolume = Mathf.Clamp01(volume);
             if (_transitionMode == BgmTransitionMode.None)
             {
-                if (bgmSource != null && bgmSource.clip != null)
+                if (bgmSource != null && bgmSource.clip != null && bgmSource.isPlaying)
                     bgmSource.volume = bgmVolume;
 
-                if (bgmSourceB != null && bgmSourceB.clip != null)
+                if (bgmSourceB != null && bgmSourceB.clip != null && bgmSourceB.isPlaying)
                     bgmSourceB.volume = bgmVolume;
             }
             PlayerPrefs.SetFloat("SavedMusicVol", bgmVolume);
@@ -421,14 +636,25 @@ namespace CuriesCrucible.Audio
                 sfxSource.ignoreListenerPause = true; // tetap berbunyi saat Time.timeScale = 0 / listener pause
             }
 
-            // Non-loop mutlak untuk BGM: satu lagu = satu wave, tetap berbunyi saat Time.timeScale = 0 / Pause.
-            bgmSource.loop = false;
+            // Loop aktif mutlak untuk BGM agar lagu tidak pernah mati mendadak di tengah wave,
+            // tetap berbunyi saat Time.timeScale = 0 / Pause.
+            bgmSource.loop = true;
             bgmSource.ignoreListenerPause = true;
-            bgmSourceB.loop = false;
+            bgmSourceB.loop = true;
             bgmSourceB.ignoreListenerPause = true;
 
             if (sfxSource != null)
                 sfxSource.loop = false;
+
+            if (_endResultSource == null)
+            {
+                _endResultSource = gameObject.AddComponent<AudioSource>();
+                _endResultSource.playOnAwake = false;
+                _endResultSource.spatialBlend = 0f;
+                _endResultSource.ignoreListenerPause = true;
+                _endResultSource.loop = false;
+                _endResultSource.volume = 0f;
+            }
         }
 
         static void ConfigureBgmSource(AudioSource source)
@@ -436,7 +662,7 @@ namespace CuriesCrucible.Audio
             if (source == null)
                 return;
 
-            source.loop = false;
+            source.loop = true;
             source.playOnAwake = false;
             source.spatialBlend = 0f; // 2D Sound
             source.ignoreListenerPause = true; // tetap berbunyi saat Time.timeScale = 0 / listener pause
@@ -450,6 +676,46 @@ namespace CuriesCrucible.Audio
         public void PlayMenuBGM()
         {
             PlayBGM(menuMusic);
+        }
+
+        /// <summary>
+        /// Memutar BGM prolog/tutorial (simplechemistry) dari detik ke-0 dengan fade-in mulus.
+        /// </summary>
+        public void PlayPrologueBGM(bool forceRestart = true)
+        {
+            AudioClip target = ResolvePrologueClip();
+            PlayBGM(target, forceRestart);
+        }
+
+        /// <summary>
+        /// Dipanggil oleh PrologueTutorialManager saat masuk tutorial/awal SampleScene:
+        /// memastikan BGM prolog mulai fresh dari 0f (tidak me-restart ulang bila baru saja dimulai di frame load scene).
+        /// </summary>
+        public void EnsurePrologueBGMStartedFresh()
+        {
+            AudioClip target = ResolvePrologueClip();
+            if (target == null)
+                return;
+
+            bool alreadyStartingFresh =
+                ((_transitionMode == BgmTransitionMode.Crossfade && _transitionTo != null && _transitionTo.clip == target) ||
+                 (_transitionMode == BgmTransitionMode.WaitingClipLoad && _waitingCrossfadeClip == target) ||
+                 (_transitionMode == BgmTransitionMode.None && IsClipPlayingOnAnySource(target))) &&
+                GetActiveBgmTime() <= 0.35f;
+
+            if (alreadyStartingFresh)
+                return;
+
+            PlayBGM(target, forceRestart: true);
+        }
+
+        AudioClip ResolvePrologueClip()
+        {
+            if (prologueMusic != null)
+                return prologueMusic;
+            if (interludeMusic != null)
+                return interludeMusic;
+            return menuMusic;
         }
 
         /// <summary>Clip BGM yang dipakai untuk nomor wave (1-based). Dipakai WaveManager untuk sinkron durasi wave.</summary>
@@ -498,6 +764,65 @@ namespace CuriesCrucible.Audio
         }
 
         /// <summary>
+        /// Mengunci BGM gameplay agar tidak menyala lagi dan melakukan fade-out mulus selama jeda akhir permainan.
+        /// </summary>
+        public void LockAndFadeOutGameplayBGM(float fadeDuration = 1.0f)
+        {
+            bool alreadyLockedAndFading = _endResultAudioLocked && _transitionMode == BgmTransitionMode.FadeOut;
+            _endResultAudioLocked = true;
+            _pendingBgmClip = null;
+            _pendingBgmRetry = false;
+            _waitingCrossfadeClip = null;
+
+            if (alreadyLockedAndFading)
+                return;
+
+            StopBGM(Mathf.Max(0.05f, fadeDuration));
+        }
+
+        /// <summary>
+        /// Memastikan BGM gameplay berhenti penuh lalu memutar gameOverClip (jika tidak null),
+        /// aman dari double-trigger.
+        /// </summary>
+        public void PlayGameOverAudio()
+        {
+            PlayEndResultAudioInternal(EndResultAudioKind.GameOver, gameOverClip);
+        }
+
+        /// <summary>
+        /// Memastikan BGM gameplay berhenti penuh lalu memutar gameEndClip (jika tidak null),
+        /// aman dari double-trigger.
+        /// </summary>
+        public void PlayGameEndAudio()
+        {
+            PlayEndResultAudioInternal(EndResultAudioKind.GameEnd, gameEndClip);
+        }
+
+        void PlayEndResultAudioInternal(EndResultAudioKind kind, AudioClip clip)
+        {
+            _endResultAudioLocked = true;
+            StopAllBgmImmediate(clearPending: true);
+
+            if (_playedEndResultKind == kind)
+                return;
+
+            _playedEndResultKind = kind;
+
+            if (clip == null)
+                return;
+
+            EnsureAudioSources();
+            PreloadClip(clip);
+
+            _endResultSource.Stop();
+            _endResultSource.clip = clip;
+            _endResultSource.loop = false;
+            _endResultSource.volume = Mathf.Clamp01(endResultVolume);
+            _endResultSource.time = 0f;
+            _endResultSource.Play();
+        }
+
+        /// <summary>
         /// Dipertahankan untuk kompatibilitas API; BGM sengaja tetap berbunyi saat Pause / Crafting.
         /// </summary>
         public void PauseBGM()
@@ -515,27 +840,85 @@ namespace CuriesCrucible.Audio
         }
 
         /// <summary>
-        /// Putar musik dengan cross-fade halus (dua AudioSource, tanpa restart bila klip sama).
-        /// BGM tidak pernah looping.
+        /// Putar musik dengan cross-fade halus (dua AudioSource).
+        /// Jika <paramref name="forceRestart"/> = false (default antar-wave), klip yang sama tidak di-restart.
+        /// Jika <paramref name="forceRestart"/> = true (masuk SampleScene / RETRY), AudioSource dihentikan &amp; direset
+        /// ke detik ke-0 lalu diputar dengan fade-in mulus dari volume 0.
         /// </summary>
-        public void PlayBGM(AudioClip targetClip)
+        public void PlayBGM(AudioClip targetClip, bool forceRestart = false)
         {
-            if (targetClip == null)
+            if (targetClip == null || _endResultAudioLocked)
                 return;
 
             EnsureAudioSources();
+
+            if (forceRestart)
+            {
+                StopAllBgmImmediate(clearPending: true);
+                _pendingBgmClip = targetClip;
+                if (!_audioUnlockedByGesture)
+                    _pendingBgmRetry = true;
+
+                if (!isActiveAndEnabled)
+                {
+                    ApplyClipImmediate(bgmSource, targetClip);
+                    return;
+                }
+
+                BeginCrossfade(targetClip, Mathf.Max(0.1f, crossfadeDuration));
+                return;
+            }
 
             _pendingBgmClip = targetClip;
             if (!_audioUnlockedByGesture)
                 _pendingBgmRetry = true;
 
-            // Hindari me-restart jika lagu yang diminta sama dan sedang berputar.
-            if (bgmSource.clip == targetClip && bgmSource.isPlaying)
+            // Jika crossfade aktif sudah menuju klip yang sama, biarkan transisi mulus selesai.
+            if (_transitionMode == BgmTransitionMode.WaitingClipLoad && _waitingCrossfadeClip == targetClip)
                 return;
 
-            // Klip sama tapi sudah selesai (harus diputar ulang dari awal).
-            if (bgmSourceB.clip == targetClip && bgmSourceB.isPlaying)
+            if (_transitionMode == BgmTransitionMode.Crossfade &&
+                _transitionTo != null && _transitionTo.clip == targetClip && _transitionTo.isPlaying)
+            {
+                _transitionTo.loop = true;
                 return;
+            }
+
+            // Jika klip yang sama sedang berputar stabil tanpa transisi, jangan restart.
+            if (_transitionMode == BgmTransitionMode.None)
+            {
+                if (bgmSource.clip == targetClip && bgmSource.isPlaying)
+                {
+                    bgmSource.loop = true;
+                    bgmSource.volume = bgmVolume;
+                    return;
+                }
+
+                if (bgmSourceB.clip == targetClip && bgmSourceB.isPlaying)
+                {
+                    bgmSourceB.loop = true;
+                    bgmSourceB.volume = bgmVolume;
+                    return;
+                }
+            }
+            else if (_transitionFrom != null && _transitionFrom.clip == targetClip && _transitionFrom.isPlaying)
+            {
+                // Klip yang diminta sempat berada di jalur fade-out: batalkan fade-out dan naikkan kembali volumenya mulus.
+                AudioSource recoverSource = _transitionFrom;
+                AudioSource fadeOutSource = (_transitionMode == BgmTransitionMode.Crossfade && _transitionTo != recoverSource)
+                    ? _transitionTo
+                    : null;
+
+                recoverSource.loop = true;
+                _transitionFrom = fadeOutSource;
+                _transitionTo = recoverSource;
+                _transitionFromStartVol = (fadeOutSource != null && fadeOutSource.isPlaying) ? fadeOutSource.volume : 0f;
+                _transitionToStartVol = recoverSource.volume;
+                _transitionElapsed = 0f;
+                _transitionDuration = Mathf.Max(0.1f, crossfadeDuration);
+                _transitionMode = BgmTransitionMode.Crossfade;
+                return;
+            }
 
             if (!isActiveAndEnabled)
             {
@@ -546,27 +929,49 @@ namespace CuriesCrucible.Audio
             BeginCrossfade(targetClip, Mathf.Max(0.1f, crossfadeDuration));
         }
 
-        public void StopBGM(float fadeDuration = 0.5f)
+        public void StopBGM(float fadeDuration = -1f)
         {
             _pendingBgmClip = null;
             _pendingBgmRetry = false;
+            _waitingCrossfadeClip = null;
 
-            if (bgmSource == null)
+            bool playingA = bgmSource != null && bgmSource.isPlaying;
+            bool playingB = bgmSourceB != null && bgmSourceB.isPlaying;
+            if (!playingA && !playingB)
+            {
+                _transitionMode = BgmTransitionMode.None;
+                _transitionFrom = null;
+                _transitionTo = null;
                 return;
+            }
 
-            if (!bgmSource.isPlaying && (bgmSourceB == null || !bgmSourceB.isPlaying))
-                return;
-
-            BeginFadeOut(bgmSource, Mathf.Max(0.01f, fadeDuration));
+            float duration = fadeDuration > 0f ? fadeDuration : Mathf.Max(0.1f, crossfadeDuration);
+            BeginFadeOutAll(Mathf.Max(0.01f, duration));
         }
 
         /// <summary>
         /// Cross-fade dua-source tanpa Coroutine (digerakkan Update + Time.unscaledDeltaTime):
-        /// lagu lama memudar sementara lagu baru memudar masuk dari detik 0 tanpa loop.
+        /// lagu lama memudar sementara lagu baru memudar masuk dari detik 0 dengan loop aktif.
         /// </summary>
         void BeginCrossfade(AudioClip newClip, float duration)
         {
             EnsureAudioSources();
+            PreloadClip(newClip);
+
+            if (newClip.loadState == AudioDataLoadState.Loading)
+            {
+                _waitingCrossfadeClip = newClip;
+                _waitingCrossfadeDuration = duration;
+                _transitionMode = BgmTransitionMode.WaitingClipLoad;
+                return;
+            }
+
+            StartCrossfadeImmediate(newClip, duration);
+        }
+
+        void StartCrossfadeImmediate(AudioClip newClip, float duration)
+        {
+            _waitingCrossfadeClip = null;
 
             // Jika crossfade sebelumnya masih berjalan, hentikan source lama dengan bersih agar tidak bertumpuk.
             if (_transitionMode == BgmTransitionMode.Crossfade)
@@ -587,11 +992,12 @@ namespace CuriesCrucible.Audio
             }
             else if (_transitionMode == BgmTransitionMode.FadeOut)
             {
-                if (_transitionFrom != null)
+                // Hentikan source sekunder jika kedua source sedang fade-out agar tidak bertumpuk saat crossfade baru dimulai.
+                if (bgmSourceB != null && bgmSourceB.isPlaying && bgmSource != null && bgmSource.isPlaying)
                 {
-                    _transitionFrom.Stop();
-                    _transitionFrom.clip = null;
-                    _transitionFrom.volume = 0f;
+                    bgmSourceB.Stop();
+                    bgmSourceB.clip = null;
+                    bgmSourceB.volume = 0f;
                 }
             }
 
@@ -611,26 +1017,32 @@ namespace CuriesCrucible.Audio
 
             _transitionFromStartVol = (from != null && from.isPlaying) ? from.volume : 0f;
 
-            // Siapkan lagu baru dari awal, volume 0, tanpa loop.
+            // Siapkan lagu baru dari awal, volume 0, dengan loop aktif agar tidak pernah mati di tengah wave.
             to.Stop();
             to.clip = newClip;
-            to.loop = false;
+            to.loop = true;
             to.volume = 0f;
             to.time = 0f;
             to.Play();
 
             _transitionFrom = from;
             _transitionTo = to;
+            _transitionFromStartVol = (from != null && from.isPlaying) ? from.volume : 0f;
+            _transitionToStartVol = 0f;
             _transitionElapsed = 0f;
             _transitionDuration = duration;
             _transitionMode = BgmTransitionMode.Crossfade;
         }
 
-        void BeginFadeOut(AudioSource source, float duration)
+        void BeginFadeOutAll(float duration)
         {
-            _transitionFrom = source;
+            _waitingCrossfadeClip = null;
+            _transitionFrom = (bgmSource != null && bgmSource.isPlaying) ? bgmSource : bgmSourceB;
             _transitionTo = null;
-            _transitionFromStartVol = source != null ? source.volume : 0f;
+            _fadeOutStartVolA = (bgmSource != null && bgmSource.isPlaying) ? bgmSource.volume : 0f;
+            _fadeOutStartVolB = (bgmSourceB != null && bgmSourceB.isPlaying) ? bgmSourceB.volume : 0f;
+            _transitionFromStartVol = _transitionFrom != null ? _transitionFrom.volume : 0f;
+            _transitionToStartVol = 0f;
             _transitionElapsed = 0f;
             _transitionDuration = duration;
             _transitionMode = BgmTransitionMode.FadeOut;
@@ -638,22 +1050,48 @@ namespace CuriesCrucible.Audio
 
         void UpdateBgmTransition(float dt)
         {
+            if (_transitionMode == BgmTransitionMode.WaitingClipLoad)
+            {
+                if (_waitingCrossfadeClip == null)
+                {
+                    _transitionMode = BgmTransitionMode.None;
+                    return;
+                }
+
+                if (_waitingCrossfadeClip.loadState == AudioDataLoadState.Loading)
+                    return;
+
+                AudioClip readyClip = _waitingCrossfadeClip;
+                float readyDuration = _waitingCrossfadeDuration;
+                _waitingCrossfadeClip = null;
+                _transitionMode = BgmTransitionMode.None;
+
+                if (readyClip.loadState == AudioDataLoadState.Loaded)
+                    StartCrossfadeImmediate(readyClip, readyDuration);
+
+                return;
+            }
+
             _transitionElapsed += dt;
             float t = _transitionDuration > 0f ? Mathf.Clamp01(_transitionElapsed / _transitionDuration) : 1f;
+            float eased = Mathf.SmoothStep(0f, 1f, t);
 
             if (_transitionMode == BgmTransitionMode.Crossfade)
             {
                 if (_transitionFrom != null && _transitionFrom != _transitionTo)
-                    _transitionFrom.volume = Mathf.Lerp(_transitionFromStartVol, 0f, t);
+                    _transitionFrom.volume = Mathf.Lerp(_transitionFromStartVol, 0f, eased);
 
                 if (_transitionTo != null)
-                    _transitionTo.volume = Mathf.Lerp(0f, bgmVolume, t);
+                    _transitionTo.volume = Mathf.Lerp(_transitionToStartVol, bgmVolume, eased);
 
                 if (t < 1f)
                     return;
 
                 if (_transitionTo != null)
+                {
+                    _transitionTo.loop = true;
                     _transitionTo.volume = bgmVolume;
+                }
 
                 if (_transitionFrom != null && _transitionFrom != _transitionTo)
                 {
@@ -672,21 +1110,28 @@ namespace CuriesCrucible.Audio
             }
             else if (_transitionMode == BgmTransitionMode.FadeOut)
             {
-                if (_transitionFrom != null)
-                    _transitionFrom.volume = Mathf.Lerp(_transitionFromStartVol, 0f, t);
+                if (bgmSource != null && bgmSource.isPlaying)
+                    bgmSource.volume = Mathf.Lerp(_fadeOutStartVolA, 0f, eased);
+
+                if (bgmSourceB != null && bgmSourceB.isPlaying)
+                    bgmSourceB.volume = Mathf.Lerp(_fadeOutStartVolB, 0f, eased);
 
                 if (t < 1f)
                     return;
 
-                if (_transitionFrom != null)
+                if (bgmSource != null)
                 {
-                    _transitionFrom.Stop();
-                    _transitionFrom.clip = null;
-                    _transitionFrom.volume = 0f;
+                    bgmSource.Stop();
+                    bgmSource.clip = null;
+                    bgmSource.volume = 0f;
                 }
 
-                if (bgmSourceB != null && bgmSourceB.isPlaying)
-                    bgmSourceB.volume = bgmVolume;
+                if (bgmSourceB != null)
+                {
+                    bgmSourceB.Stop();
+                    bgmSourceB.clip = null;
+                    bgmSourceB.volume = 0f;
+                }
             }
 
             _transitionMode = BgmTransitionMode.None;
@@ -694,14 +1139,14 @@ namespace CuriesCrucible.Audio
             _transitionTo = null;
         }
 
-        static void ApplyClipImmediate(AudioSource source, AudioClip clip)
+        void ApplyClipImmediate(AudioSource source, AudioClip clip)
         {
             if (source == null)
                 return;
 
             source.clip = clip;
-            source.loop = false;
-            source.volume = 1f;
+            source.loop = true;
+            source.volume = bgmVolume;
             source.time = 0f;
             source.Play();
         }
@@ -840,6 +1285,12 @@ namespace CuriesCrucible.Audio
             {
                 menuMusic = UnityEditor.AssetDatabase.LoadAssetAtPath<AudioClip>(basePath + "PotionMenu.wav")
                             ?? UnityEditor.AssetDatabase.LoadAssetAtPath<AudioClip>(basePath + "simplechemistry.mp3");
+            }
+
+            if (prologueMusic == null)
+            {
+                prologueMusic = UnityEditor.AssetDatabase.LoadAssetAtPath<AudioClip>(basePath + "simplechemistry.mp3")
+                                ?? UnityEditor.AssetDatabase.LoadAssetAtPath<AudioClip>("Assets/Sound/simplechemistry.mp3");
             }
 
             if (wave1Music == null)

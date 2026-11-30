@@ -5,6 +5,7 @@ using UnityEngine.UI;
 using TMPro;
 using CuriesCrucible.Alchemy;
 using CuriesCrucible.Arena25D;
+using CuriesCrucible.Audio;
 using CuriesCrucible.Player;
 using CuriesCrucible.UI;
 
@@ -20,8 +21,8 @@ namespace CuriesCrucible.Gameplay
         Intro4_CameraZoomOutFirst,   // State 4: Kamera zoom out pertama ke overview arena
         Intro5_SpawnTutorialZombie,  // State 5: Spawn 1 zombie tutorial + jeda singkat
         Intro6_CameraZoomInZombie,   // State 6: Kamera zoom in menyorot zombie + hold
-        Intro7_CameraZoomOutSecond,  // State 7: Kamera zoom out kedua ke overview arena
-        Intro8_WizardFocusAndSpeech, // State 8: Kamera fokus ke Wizard + tampilkan Marie_SpeechBubble
+        Intro7_CameraZoomOutSecond,  // State 7: Kamera zoom out kedua ke framing penuh arena
+        Intro8_WizardFocusAndSpeech, // State 8: Kamera tetap di overview arena penuh + tampilkan Marie_SpeechBubble
         Step1_ScoutZombie,           // State 9+: Lempar 1 ramuan untuk membunuh Tutorial_Scout_Zombie
         Step1_CameraPan,             // Petunjuk tombol A & D untuk pan kamera
         Step3_IntroHUD_BottomPanel,  // Sorot Bottom_panel (stok 4 bahan)
@@ -40,6 +41,16 @@ namespace CuriesCrucible.Gameplay
         Step9_TowerHealthBar,        // 9. Munculkan & sorot Bar Darah Menara (20/20) sebelum wave dimulai
         Conclusion,                  // Pesan penutup sebelum pertarungan
         Completed                    // Tutorial selesai, kontrol normal
+    }
+
+    public enum EndingCutsceneState
+    {
+        None,
+        Ending_Pause,                // 1. Jeda hening & fade-out BGM pertempuran
+        Ending_Bubble,               // 2. Bubble dialog kemenangan Wizard
+        Ending_ZoomAndVanish,        // 3. Smooth zoom-in ke Wizard & Wizard menghilang halus
+        Ending_ShowPanel,            // 4. Jeda singkat lalu tampilkan GameoverPanel mode Victory
+        Ending_Completed             // Sekuens ending selesai
     }
 
     /// <summary>
@@ -115,10 +126,32 @@ namespace CuriesCrucible.Gameplay
         [SerializeField] private float wizardFocusOrthoSize = 3.60f;
         [Tooltip("Kecepatan transisi posisi dan zoom kamera selama cutscene.")]
         [SerializeField] private float cameraTransitionSpeed = 3.5f;
+        [Tooltip("Durasi standar transisi zoom & pan kamera selama cutscene (detik, 1.0f-1.4f).")]
+        [SerializeField] private float cameraTransitionDuration = 1.2f;
         [Tooltip("Jeda singkat setelah zombie tutorial spawn sebelum kamera zoom in.")]
         [SerializeField] private float zombieAppearDelay = 0.4f;
         [Tooltip("Durasi kamera menahan sorotan pada zombie tutorial setelah sampai.")]
         [SerializeField] private float zombieZoomHoldDuration = 1.5f;
+
+        [Header("Pengaturan Ending / Victory Cutscene")]
+        [Tooltip("Jeda hening saat wave terakhir selesai sambil BGM bertarung fade-out (detik).")]
+        [SerializeField] private float endingPauseDuration = 1.1f;
+        [Tooltip("Dialog kemenangan Wizard pada speech bubble setelah Boss dikalahkan.")]
+        [TextArea(2, 4)]
+        [SerializeField] private string endingVictorySpeechText =
+            "Syukurlah... akhirnya semua zombie dan bosnya berhasil dilumpuhkan! Laboratorium ini selamat!";
+        [Tooltip("Durasi bubble kemenangan bertahan setelah selesai diketik (bisa dipercepat klik / Space).")]
+        [SerializeField] private float endingBubbleHoldDuration = 3.0f;
+        [Tooltip("Durasi smooth zoom-in kamera menuju Wizard di balkon (detik).")]
+        [SerializeField] private float endingZoomDuration = 1.2f;
+        [Tooltip("Orthographic size target saat kamera zoom-in ke Wizard di ending.")]
+        [SerializeField] private float endingZoomOrthoSize = 3.0f;
+        [Tooltip("Jeda singkat setelah kamera selesai zoom sebelum Wizard mulai menghilang (detik).")]
+        [SerializeField] private float endingZoomHoldBeforeVanish = 0.25f;
+        [Tooltip("Durasi fade-out alpha karakter Wizard sebelum dinonaktifkan (detik).")]
+        [SerializeField] private float endingWizardVanishDuration = 0.65f;
+        [Tooltip("Jeda hening setelah Wizard menghilang sebelum panel kemenangan Canvas/GameEnd muncul (detik).")]
+        [SerializeField] private float endingPanelDelay = 1.0f;
 
         [Header("Referensi Background Arena")]
         public SpriteRenderer arenaBackgroundRenderer;
@@ -230,20 +263,30 @@ namespace CuriesCrucible.Gameplay
         // ------------------------------------------------------------------
 
         public PrologueState CurrentState { get; private set; } = PrologueState.NotStarted;
+        public EndingCutsceneState CurrentEndingState { get; private set; } = EndingCutsceneState.None;
+        public bool IsEndingCutsceneActive
+        {
+            get
+            {
+                return CurrentEndingState != EndingCutsceneState.None &&
+                       CurrentEndingState != EndingCutsceneState.Ending_Completed;
+            }
+        }
 
         float _stateTimer;
         Vector3 _camStartPos;
         Vector3 _camTargetPos;
         float _camStartSize;
         float _camTargetSize;
+        float _camTransitionDuration = 1.2f;
+        float _camTransitionElapsed;
+        Vector3 _camFollowVelocity;
         bool _isCamMoving;
 
         ZombieChemicalEntity _spawnedScoutZombie;
         PathFollower25D _zombiePathFollower;
 
         // Tracking aksi pemain untuk melangkah
-        bool _playerPressedA;
-        bool _playerPressedD;
         bool _playerMovedWizardLeft;
         bool _playerMovedWizardRight;
         float _wizardStartX;
@@ -265,6 +308,25 @@ namespace CuriesCrucible.Gameplay
         float _wizardAppearTimer;
         float _zombieZoomHoldTimer;
         bool _introSpeechStarted;
+
+        // Tracking sequence Ending / Victory Cutscene (tanpa Coroutine, berbasis Time.deltaTime)
+        float _endingStateTimer;
+        string _endingSpeechSanitized;
+        int _endingBubbleCharIndex;
+        float _endingBubbleTypeTimer;
+        bool _endingBubbleTypingDone;
+        float _endingBubbleHoldTimer;
+        bool _endingBubbleFadingOut;
+        float _endingBubbleAlpha;
+        Vector3 _endingCamStartPos;
+        Vector3 _endingCamTargetPos;
+        float _endingCamStartSize;
+        float _endingCamTargetSize;
+        float _endingZoomElapsed;
+        bool _endingZoomActive;
+        bool _endingZoomFinished;
+        float _endingVanishDelayTimer;
+        float _endingVanishElapsed;
 
         [Header("Referensi UI Tutorial (Permanent Scene Hierarchy)")]
         [Tooltip("Canvas root UI Tutorial Prolog")]
@@ -398,6 +460,12 @@ namespace CuriesCrucible.Gameplay
 
         void Update()
         {
+            if (IsEndingCutsceneActive)
+            {
+                UpdateEndingCutscene();
+                return;
+            }
+
             if (CurrentState == PrologueState.NotStarted || CurrentState == PrologueState.Completed)
                 return;
 
@@ -415,7 +483,6 @@ namespace CuriesCrucible.Gameplay
             float introDt = Time.timeScale > 0f ? Time.deltaTime : dt;
             _stateTimer += IsIntroCutsceneState(CurrentState) ? introDt : dt;
 
-            HandleCameraAnimation(IsIntroCutsceneState(CurrentState) ? introDt : dt);
             if (_spotlightActive && _currentSpotlightTarget != null &&
                 (Screen.width != _lastScreenWidth || Screen.height != _lastScreenHeight))
             {
@@ -468,9 +535,17 @@ namespace CuriesCrucible.Gameplay
 
         void LateUpdate()
         {
+            if (IsEndingCutsceneActive)
+            {
+                ApplyEndingCameraInLateUpdate(Time.unscaledDeltaTime);
+                ApplyCameraBoundsConstraint();
+                return;
+            }
+
             if (CurrentState == PrologueState.NotStarted || CurrentState == PrologueState.Completed)
                 return;
 
+            ApplyPrologueCameraInLateUpdate(Time.unscaledDeltaTime);
             ApplyCameraBoundsConstraint();
         }
 
@@ -587,6 +662,9 @@ namespace CuriesCrucible.Gameplay
             EnsureArenaActive();
             ResolveReferences();
             BindTutorialUI();
+
+            GameAudioManager.Instance?.StopExternalMenuAudio();
+            GameAudioManager.Instance?.EnsurePrologueBGMStartedFresh();
 
             // Tahan ZombieIntroSpotlight agar tidak muncul mendahului/menimpa tutorial prolog
             ZombieIntroSpotlight.IsPausedByTutorial = true;
@@ -825,10 +903,10 @@ namespace CuriesCrucible.Gameplay
 
                     if (_spawnedScoutZombie == null)
                     {
-                        // Fallback jika prefab zombie tidak tersedia
-                        Vector3 balconyTarget = GetBalconyWorldPos();
-                        balconyTarget.z = FixedCameraZ;
-                        StartCameraTransition(balconyTarget, wizardFocusOrthoSize, 1.0f);
+                        // Fallback jika prefab zombie tidak tersedia: tetap di framing penuh arena
+                        float fullArenaSize = defaultCameraSize > 0f ? defaultCameraSize : overviewOrthoSize;
+                        StartCameraTransition(GetArenaCenterWorldPos(), fullArenaSize, cameraTransitionDuration);
+                        _introSpeechStarted = false;
                         ChangeState(PrologueState.Intro8_WizardFocusAndSpeech);
                         break;
                     }
@@ -855,13 +933,6 @@ namespace CuriesCrucible.Gameplay
                         Vector3 zPos = _spawnedScoutZombie.transform.position;
                         zPos.z = FixedCameraZ;
                         _camTargetPos = ClampCameraPositionToBounds(zPos, _camTargetSize);
-
-                        if (!_isCamMoving && mainCamera != null)
-                        {
-                            Vector3 followPos = Vector3.Lerp(mainCamera.transform.position, _camTargetPos, dt * cameraTransitionSpeed);
-                            followPos.z = FixedCameraZ;
-                            mainCamera.transform.position = followPos;
-                        }
                     }
 
                     if (!_isCamMoving)
@@ -869,14 +940,15 @@ namespace CuriesCrucible.Gameplay
                         _zombieZoomHoldTimer += dt;
                         if (_zombieZoomHoldTimer >= zombieZoomHoldDuration)
                         {
-                            StartCameraTransition(GetArenaCenterWorldPos(), overviewOrthoSize, 1.0f);
+                            float fullArenaSize = defaultCameraSize > 0f ? defaultCameraSize : overviewOrthoSize;
+                            StartCameraTransition(GetArenaCenterWorldPos(), fullArenaSize, cameraTransitionDuration);
                             ChangeState(PrologueState.Intro7_CameraZoomOutSecond);
                         }
                     }
                     break;
 
                 case PrologueState.Intro7_CameraZoomOutSecond:
-                    // State 7: Kamera zoom out kedua kembali ke overview arena
+                    // State 7: Kamera zoom out kedua kembali ke framing penuh arena
                     if (_zombiePathFollower != null)
                     {
                         _zombiePathFollower.moveSpeed = 0f;
@@ -884,16 +956,14 @@ namespace CuriesCrucible.Gameplay
 
                     if (!_isCamMoving)
                     {
-                        Vector3 wizTarget = GetBalconyWorldPos();
-                        wizTarget.z = FixedCameraZ;
-                        StartCameraTransition(wizTarget, wizardFocusOrthoSize, 1.0f);
+                        // Tetap di framing penuh arena — tidak ada zoom-in ulang ke Wizard
                         _introSpeechStarted = false;
                         ChangeState(PrologueState.Intro8_WizardFocusAndSpeech);
                     }
                     break;
 
                 case PrologueState.Intro8_WizardFocusAndSpeech:
-                    // State 8: Kamera fokus ke Wizard, lalu tampilkan Marie_SpeechBubble ("Oh tidak!...")
+                    // State 8: Kamera bertahan di framing penuh arena, tampilkan Marie_SpeechBubble ("Oh tidak!...")
                     if (_zombiePathFollower != null)
                     {
                         _zombiePathFollower.moveSpeed = 0f;
@@ -1396,8 +1466,6 @@ namespace CuriesCrucible.Gameplay
                     _wizardStartX = wizard.transform.position.x;
                 }
                 _isCamMoving = false;
-                _playerPressedA = false;
-                _playerPressedD = false;
                 _playerMovedWizardLeft = false;
                 _playerMovedWizardRight = false;
                 _hasMovedInStep = false;
@@ -1675,37 +1743,57 @@ namespace CuriesCrucible.Gameplay
             currentPos.z = FixedCameraZ;
             mainCamera.transform.position = currentPos;
 
+            float baseDuration = cameraTransitionDuration > 0f ? cameraTransitionDuration : 1.2f;
+            float safeDuration = duration > 0f ? Mathf.Max(baseDuration, duration) : baseDuration;
+
             _camStartPos = currentPos;
             _camTargetPos = safeTargetPos;
             _camStartSize = ClampCameraZoom(mainCamera.orthographicSize);
             _camTargetSize = safeTargetSize;
+            _camTransitionDuration = Mathf.Max(0.1f, safeDuration);
+            _camTransitionElapsed = 0f;
+            _camFollowVelocity = Vector3.zero;
             _isCamMoving = true;
         }
 
-        void HandleCameraAnimation(float dt)
+        void ApplyPrologueCameraInLateUpdate(float unscaledDt)
         {
-            if (!_isCamMoving || mainCamera == null) return;
+            if (mainCamera == null) return;
 
-            Vector3 currentPos = mainCamera.transform.position;
-            currentPos.z = FixedCameraZ;
-
-            float transitionSpeed = Mathf.Max(0.5f, cameraTransitionSpeed);
-            float nextSize = Mathf.Lerp(mainCamera.orthographicSize, _camTargetSize, dt * transitionSpeed);
-            mainCamera.orthographicSize = ClampCameraZoom(nextSize);
-
-            Vector3 rawNextPos = Vector3.Lerp(currentPos, _camTargetPos, dt * transitionSpeed);
-            Vector3 nextPos = ClampCameraPositionToBounds(rawNextPos, mainCamera.orthographicSize);
-            nextPos.z = FixedCameraZ;
-            mainCamera.transform.position = nextPos;
-
-            if (Vector2.Distance(new Vector2(nextPos.x, nextPos.y), new Vector2(_camTargetPos.x, _camTargetPos.y)) < 0.05f &&
-                Mathf.Abs(mainCamera.orthographicSize - _camTargetSize) < 0.03f)
+            if (_isCamMoving)
             {
-                Vector3 finalPos = ClampCameraPositionToBounds(_camTargetPos, _camTargetSize);
-                finalPos.z = FixedCameraZ;
-                mainCamera.transform.position = finalPos;
-                mainCamera.orthographicSize = _camTargetSize;
-                _isCamMoving = false;
+                _camTransitionElapsed += unscaledDt;
+                float normalizedTime = Mathf.Clamp01(_camTransitionElapsed / Mathf.Max(0.1f, _camTransitionDuration));
+                float eased = Mathf.SmoothStep(0f, 1f, normalizedTime);
+
+                float nextSize = ClampCameraZoom(Mathf.Lerp(_camStartSize, _camTargetSize, eased));
+                Vector3 rawNextPos = Vector3.Lerp(_camStartPos, _camTargetPos, eased);
+                Vector3 nextPos = ClampCameraPositionToBounds(rawNextPos, nextSize);
+                nextPos.z = FixedCameraZ;
+
+                mainCamera.orthographicSize = nextSize;
+                mainCamera.transform.position = nextPos;
+
+                if (normalizedTime >= 1f)
+                {
+                    Vector3 finalPos = ClampCameraPositionToBounds(_camTargetPos, _camTargetSize);
+                    finalPos.z = FixedCameraZ;
+                    mainCamera.orthographicSize = _camTargetSize;
+                    mainCamera.transform.position = finalPos;
+                    _isCamMoving = false;
+                }
+                return;
+            }
+
+            if (CurrentState == PrologueState.Intro6_CameraZoomInZombie && _spawnedScoutZombie != null)
+            {
+                Vector3 currentPos = mainCamera.transform.position;
+                currentPos.z = FixedCameraZ;
+                float smoothTime = 1f / Mathf.Max(1f, cameraTransitionSpeed);
+                Vector3 followPos = Vector3.SmoothDamp(currentPos, _camTargetPos, ref _camFollowVelocity, smoothTime, Mathf.Infinity, unscaledDt);
+                followPos = ClampCameraPositionToBounds(followPos, mainCamera.orthographicSize);
+                followPos.z = FixedCameraZ;
+                mainCamera.transform.position = followPos;
             }
         }
 
@@ -2066,9 +2154,15 @@ namespace CuriesCrucible.Gameplay
                     if (_speechBubbleRoot != null)
                         _speechBubbleRoot.SetActive(false);
 
-                    // Balon dialog selesai, kembalikan kamera ke framing arena & lanjut ke tutorial membunuh zombie
-                    float gameplaySize = defaultCameraSize > 0f ? defaultCameraSize : overviewOrthoSize;
-                    StartCameraTransition(GetArenaCenterWorldPos(), gameplaySize, 1.0f);
+                    // Balon dialog selesai, pertahankan kamera di framing arena penuh & lanjut ke tutorial membunuh zombie
+                    float gameplaySize = ClampCameraZoom(defaultCameraSize > 0f ? defaultCameraSize : overviewOrthoSize);
+                    Vector3 arenaTarget = ClampCameraPositionToBounds(GetArenaCenterWorldPos(), gameplaySize);
+                    if (mainCamera != null &&
+                        (Mathf.Abs(mainCamera.orthographicSize - gameplaySize) > 0.02f ||
+                         Vector2.Distance(mainCamera.transform.position, arenaTarget) > 0.02f))
+                    {
+                        StartCameraTransition(arenaTarget, gameplaySize, cameraTransitionDuration);
+                    }
                     if (_skipButtonRoot != null)
                         _skipButtonRoot.SetActive(true);
                     ChangeState(PrologueState.Step1_ScoutZombie);
@@ -2516,6 +2610,7 @@ namespace CuriesCrucible.Gameplay
             if (throwTargeting != null)
             {
                 throwTargeting.enabled = true;
+                throwTargeting.SetInputBlocked(false);
             }
 
             // Hapus zombie asam tutorial agar tidak tertinggal saat tutorial di-skip atau selesai
@@ -2719,6 +2814,398 @@ namespace CuriesCrucible.Gameplay
             // Panen via klik bubble ditangani langsung oleh TowerPipeHarvester.
             // Tahap akhir tutorial (Step8) memantau ActiveBubbleCount() untuk mendeteksi
             // semua bubble sudah dipanen. Handler ini disediakan untuk listener eksternal.
+        }
+
+        // ------------------------------------------------------------------
+        // Ending / Victory Cutscene (State Machine berbasis Time.deltaTime, tanpa Coroutine)
+        // ------------------------------------------------------------------
+
+        /// <summary>
+        /// Memulai sekuens Ending / Victory Cutscene setelah Boss di wave terakhir dikalahkan.
+        /// Alur: Ending_Pause -> Ending_Bubble -> Ending_ZoomAndVanish -> Ending_ShowPanel.
+        /// </summary>
+        public void StartVictoryCutscene()
+        {
+            if (CurrentEndingState != EndingCutsceneState.None)
+                return;
+
+            ResolveReferences();
+            BindTutorialUI();
+
+            // Pastikan gameplay timeScale normal selama cutscene berlangsung
+            Time.timeScale = 1f;
+
+            // Hentikan timer HUD (Txt_HudTimer)
+            GameOverPopupController popup = GameOverPopupController.Instance ?? FindObjectOfType<GameOverPopupController>();
+            if (popup != null)
+            {
+                popup.FreezeHudTimer();
+            }
+
+            // Blokir input lemparan ramuan
+            if (throwTargeting == null)
+                throwTargeting = FindObjectOfType<ArenaThrowTargeting>();
+            if (throwTargeting != null)
+            {
+                throwTargeting.SetInputBlocked(true);
+            }
+
+            // Nonaktifkan gerakan manual Wizard / Marie selama cutscene
+            Transform wizT = GetWizardTransform();
+            if (wizT != null)
+            {
+                WizardController wc = wizT.GetComponent<WizardController>();
+                if (wc != null)
+                    wc.enableInput = false;
+            }
+            SetWizardWalkAnimation(false);
+
+            if (marie != null)
+            {
+                marie.enableInput = false;
+            }
+
+            // Tutup Craft_panel / Pause Menu dan sembunyikan seluruh HUD gameplay sejak awal Ending Cutscene
+            if (uiBridge == null)
+                uiBridge = GameplayUIBridge.Instance ?? FindObjectOfType<GameplayUIBridge>();
+            if (uiBridge != null)
+            {
+                uiBridge.HideGameplayHUD();
+            }
+            if (harvestPipes != null)
+            {
+                harvestPipes.productionEnabled = false;
+            }
+
+            // Tahan spotlight zombie agar tidak menimpa cutscene ending
+            ZombieIntroSpotlight.IsPausedByTutorial = true;
+
+            // Kunci & fade-out BGM bertarung secara mulus selama jeda hening (Mathf.SmoothStep + unscaledDeltaTime)
+            float pauseDur = Mathf.Max(0.2f, endingPauseDuration);
+            GameAudioManager.Instance?.LockAndFadeOutGameplayBGM(pauseDur);
+
+            _endingStateTimer = 0f;
+            CurrentEndingState = EndingCutsceneState.Ending_Pause;
+        }
+
+        /// <summary>
+        /// Mengembalikan kondisi kamera, visibilitas Wizard, dan state ending sebelum RETRY / reload scene.
+        /// </summary>
+        public void ResetAfterVictoryCutscene()
+        {
+            CurrentEndingState = EndingCutsceneState.None;
+            _endingStateTimer = 0f;
+            _endingBubbleFadingOut = false;
+            _endingZoomActive = false;
+            _endingZoomFinished = false;
+
+            if (_speechBubbleRoot != null)
+                _speechBubbleRoot.SetActive(false);
+            if (_tutorialCanvas != null && CurrentState == PrologueState.Completed)
+                _tutorialCanvas.gameObject.SetActive(false);
+
+            Transform wizT = GetWizardTransform();
+            if (wizT != null)
+            {
+                wizT.gameObject.SetActive(true);
+                SetWizardAlpha(1f);
+                SetWizardWalkAnimation(false);
+                WizardController wc = wizT.GetComponent<WizardController>();
+                if (wc != null)
+                {
+                    wc.enabled = true;
+                    wc.enableInput = true;
+                }
+            }
+
+            if (mainCamera == null)
+                mainCamera = Camera.main;
+            if (mainCamera != null)
+            {
+                float safeDefaultSize = ClampCameraZoom(defaultCameraSize > 0f ? defaultCameraSize : overviewOrthoSize);
+                mainCamera.orthographicSize = safeDefaultSize;
+                mainCamera.transform.position = ClampCameraPositionToBounds(GetArenaCenterWorldPos(), safeDefaultSize);
+            }
+
+            if (cameraRig != null)
+                cameraRig.enabled = true;
+
+            if (throwTargeting != null)
+                throwTargeting.SetInputBlocked(false);
+
+            GameplayUIBridge bridge = uiBridge != null ? uiBridge : (GameplayUIBridge.Instance ?? FindObjectOfType<GameplayUIBridge>());
+            if (bridge != null)
+                bridge.RestoreGameplayHUD();
+
+            ZombieIntroSpotlight.IsPausedByTutorial = false;
+        }
+
+        void UpdateEndingCutscene()
+        {
+            if (mainCamera == null)
+                mainCamera = Camera.main;
+
+            // Kunci mutlak Z kamera pada -10f
+            if (mainCamera != null && Mathf.Abs(mainCamera.transform.position.z - FixedCameraZ) > 0.001f)
+            {
+                Vector3 camPos = mainCamera.transform.position;
+                camPos.z = FixedCameraZ;
+                mainCamera.transform.position = camPos;
+            }
+
+            float dt = Time.unscaledDeltaTime;
+            _endingStateTimer += dt;
+
+            switch (CurrentEndingState)
+            {
+                case EndingCutsceneState.Ending_Pause:
+                    UpdateEndingPause();
+                    break;
+
+                case EndingCutsceneState.Ending_Bubble:
+                    UpdateEndingBubble(dt);
+                    break;
+
+                case EndingCutsceneState.Ending_ZoomAndVanish:
+                    UpdateEndingZoomAndVanish(dt);
+                    break;
+
+                case EndingCutsceneState.Ending_ShowPanel:
+                    UpdateEndingShowPanel();
+                    break;
+            }
+        }
+
+        void UpdateEndingPause()
+        {
+            if (_endingStateTimer >= Mathf.Max(0.2f, endingPauseDuration))
+            {
+                EnterEndingBubble();
+            }
+        }
+
+        void EnterEndingBubble()
+        {
+            CurrentEndingState = EndingCutsceneState.Ending_Bubble;
+            _endingStateTimer = 0f;
+
+            // Aktifkan canvas speech bubble saja (tanpa dimmer, instruction box, skip button, atau screen fade)
+            ClearCutoutSpotlight();
+            if (_instructionBoxRoot != null) _instructionBoxRoot.SetActive(false);
+            if (_skipButtonRoot != null) _skipButtonRoot.SetActive(false);
+            if (_screenFadeOverlay != null) _screenFadeOverlay.gameObject.SetActive(false);
+            if (_tutorialCanvas != null) _tutorialCanvas.gameObject.SetActive(true);
+
+            if (_speechBubbleTitleText != null && !string.IsNullOrEmpty(speechBubbleTitle))
+            {
+                _speechBubbleTitleText.text = SanitizeTutorialText(speechBubbleTitle);
+            }
+
+            _endingSpeechSanitized = SanitizeTutorialText(
+                string.IsNullOrEmpty(endingVictorySpeechText)
+                    ? "Syukurlah... akhirnya semua zombie dan bosnya berhasil dilumpuhkan! Laboratorium ini selamat!"
+                    : endingVictorySpeechText);
+
+            _endingBubbleCharIndex = 0;
+            _endingBubbleTypeTimer = 0f;
+            _endingBubbleTypingDone = false;
+            _endingBubbleHoldTimer = 0f;
+            _endingBubbleFadingOut = false;
+            _endingBubbleAlpha = 1f;
+
+            if (_speechBubbleRoot != null)
+                _speechBubbleRoot.SetActive(true);
+            if (_speechBubbleCg != null)
+                _speechBubbleCg.alpha = 1f;
+            if (_speechBubbleBodyText != null)
+                _speechBubbleBodyText.text = string.Empty;
+
+            UpdateSpeechBubblePosition();
+        }
+
+        void UpdateEndingBubble(float dt)
+        {
+            UpdateSpeechBubblePosition();
+
+            if (_endingBubbleFadingOut)
+            {
+                _endingBubbleAlpha -= dt * 3.0f;
+                if (_speechBubbleCg != null)
+                    _speechBubbleCg.alpha = Mathf.Clamp01(_endingBubbleAlpha);
+
+                if (_endingBubbleAlpha <= 0f)
+                {
+                    if (_speechBubbleRoot != null)
+                        _speechBubbleRoot.SetActive(false);
+                    if (_tutorialCanvas != null && CurrentState == PrologueState.Completed)
+                        _tutorialCanvas.gameObject.SetActive(false);
+
+                    EnterEndingZoomAndVanish();
+                }
+                return;
+            }
+
+            bool skipPressed = Input.GetMouseButtonDown(0) || Input.GetKeyDown(KeyCode.Space);
+
+            if (!_endingBubbleTypingDone)
+            {
+                if (skipPressed)
+                {
+                    _endingBubbleCharIndex = _endingSpeechSanitized.Length;
+                    if (_speechBubbleBodyText != null)
+                        _speechBubbleBodyText.text = _endingSpeechSanitized;
+                    _endingBubbleTypingDone = true;
+                    _endingBubbleHoldTimer = 0f;
+                    return;
+                }
+
+                _endingBubbleTypeTimer += dt;
+                const float charInterval = 0.022f;
+                while (_endingBubbleTypeTimer >= charInterval && _endingBubbleCharIndex < _endingSpeechSanitized.Length)
+                {
+                    _endingBubbleTypeTimer -= charInterval;
+                    _endingBubbleCharIndex++;
+                    if (_speechBubbleBodyText != null)
+                        _speechBubbleBodyText.text = _endingSpeechSanitized.Substring(0, _endingBubbleCharIndex);
+                }
+
+                if (_endingBubbleCharIndex >= _endingSpeechSanitized.Length)
+                {
+                    _endingBubbleTypingDone = true;
+                    _endingBubbleHoldTimer = 0f;
+                }
+            }
+            else
+            {
+                _endingBubbleHoldTimer += dt;
+                if (skipPressed || _endingBubbleHoldTimer >= Mathf.Max(0.5f, endingBubbleHoldDuration))
+                {
+                    _endingBubbleFadingOut = true;
+                    _endingBubbleAlpha = 1f;
+                }
+            }
+        }
+
+        void EnterEndingZoomAndVanish()
+        {
+            CurrentEndingState = EndingCutsceneState.Ending_ZoomAndVanish;
+            _endingStateTimer = 0f;
+            _endingZoomElapsed = 0f;
+            _endingZoomActive = true;
+            _endingZoomFinished = false;
+            _endingVanishDelayTimer = 0f;
+            _endingVanishElapsed = 0f;
+
+            if (mainCamera == null)
+                mainCamera = Camera.main;
+
+            if (cameraRig != null)
+                cameraRig.enabled = false;
+
+            if (mainCamera != null)
+            {
+                Vector3 startPos = mainCamera.transform.position;
+                startPos.z = FixedCameraZ;
+                _endingCamStartPos = startPos;
+                _endingCamStartSize = ClampCameraZoom(mainCamera.orthographicSize);
+
+                float desiredSize = endingZoomOrthoSize > 0f ? endingZoomOrthoSize : wizardFocusOrthoSize;
+                _endingCamTargetSize = ClampCameraZoom(desiredSize);
+
+                Vector3 targetPos = GetBalconyWorldPos();
+                targetPos.z = FixedCameraZ;
+                _endingCamTargetPos = ClampCameraPositionToBounds(targetPos, _endingCamTargetSize);
+            }
+        }
+
+        void ApplyEndingCameraInLateUpdate(float unscaledDt)
+        {
+            if (CurrentEndingState != EndingCutsceneState.Ending_ZoomAndVanish || !_endingZoomActive || _endingZoomFinished)
+                return;
+
+            float zoomDur = Mathf.Max(0.1f, endingZoomDuration);
+            _endingZoomElapsed += unscaledDt;
+            float normalizedTime = Mathf.Clamp01(_endingZoomElapsed / zoomDur);
+            float eased = Mathf.SmoothStep(0f, 1f, normalizedTime);
+
+            if (mainCamera != null)
+            {
+                float nextSize = ClampCameraZoom(Mathf.Lerp(_endingCamStartSize, _endingCamTargetSize, eased));
+                mainCamera.orthographicSize = nextSize;
+
+                Vector3 rawPos = Vector3.Lerp(_endingCamStartPos, _endingCamTargetPos, eased);
+                Vector3 clampedPos = ClampCameraPositionToBounds(rawPos, nextSize);
+                clampedPos.z = FixedCameraZ;
+                mainCamera.transform.position = clampedPos;
+            }
+
+            if (normalizedTime >= 1f)
+            {
+                _endingZoomActive = false;
+                _endingZoomFinished = true;
+                _endingVanishDelayTimer = 0f;
+                _endingVanishElapsed = 0f;
+            }
+        }
+
+        void UpdateEndingZoomAndVanish(float dt)
+        {
+            if (!_endingZoomFinished)
+                return;
+
+            // Jeda sebentar di posisi zoom sebelum karakter Wizard menghilang halus
+            if (_endingVanishDelayTimer < Mathf.Max(0f, endingZoomHoldBeforeVanish))
+            {
+                _endingVanishDelayTimer += dt;
+                return;
+            }
+
+            float vanishDur = Mathf.Max(0.1f, endingWizardVanishDuration);
+            _endingVanishElapsed += dt;
+            float vanishT = Mathf.Clamp01(_endingVanishElapsed / vanishDur);
+            SetWizardAlpha(1f - vanishT);
+
+            if (vanishT >= 1f)
+            {
+                SetWizardAlpha(0f);
+                Transform wizT = GetWizardTransform();
+                if (wizT != null)
+                    wizT.gameObject.SetActive(false);
+
+                // Pastikan seluruh HUD tetap tersembunyi selama jeda 1 detik sebelum GameEnd tampil
+                GameplayUIBridge bridge = uiBridge != null ? uiBridge : (GameplayUIBridge.Instance ?? FindObjectOfType<GameplayUIBridge>());
+                if (bridge != null)
+                    bridge.HideGameplayHUD();
+                GameOverPopupController.Instance?.SetHudForcedHidden(true);
+
+                CurrentEndingState = EndingCutsceneState.Ending_ShowPanel;
+                _endingStateTimer = 0f;
+            }
+        }
+
+        void UpdateEndingShowPanel()
+        {
+            if (_endingStateTimer < Mathf.Max(0f, endingPanelDelay))
+                return;
+
+            CurrentEndingState = EndingCutsceneState.Ending_Completed;
+
+            GameEndPanel gameEndPanel = GameEndPanel.Instance ?? FindObjectOfType<GameEndPanel>(true);
+            if (gameEndPanel != null)
+            {
+                gameEndPanel.ShowVictory();
+                return;
+            }
+
+            EndingVictoryPopupController victoryPopup =
+                EndingVictoryPopupController.Instance ?? FindObjectOfType<EndingVictoryPopupController>();
+            if (victoryPopup == null)
+            {
+                Canvas targetCanvas = FindObjectOfType<Canvas>();
+                GameObject host = targetCanvas != null ? targetCanvas.gameObject : gameObject;
+                victoryPopup = host.AddComponent<EndingVictoryPopupController>();
+            }
+            victoryPopup.ShowVictory();
         }
 
 #if UNITY_EDITOR

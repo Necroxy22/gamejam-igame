@@ -49,7 +49,7 @@ MonoBehaviour:
   sfxSource: {fileID: 0}
   bgmVolume: 1
   sfxVolume: 1
-  crossfadeDuration: 0.75
+  crossfadeDuration: 1.25
   menuMusic: {fileID: 8300000, guid: 92ca3c243c894154c863a6572ea17fb9, type: 3}
   wave1Music: {fileID: 8300000, guid: c1c47164d6632b647ab24178942dced0, type: 3}
   wave2Music: {fileID: 8300000, guid: aa941d73faf30da4a9a14725952670a3, type: 3}

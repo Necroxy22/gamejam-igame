@@ -259,6 +259,14 @@ namespace CuriesCrucible.Gameplay
         Image[] _recipeIngredientAIcons;
         Image[] _recipeIngredientBIcons;
 
+        public bool IsGameplayHudHidden { get; private set; }
+        GameObject _cachedPauseButtonObj;
+        GameObject _cachedHudWaveObj;
+        GameObject _cachedHudTimerObj;
+        int _lastBackdropScreenWidth = -1;
+        int _lastBackdropScreenHeight = -1;
+        readonly List<RectTransform> _fullscreenBackdropRects = new List<RectTransform>(6);
+
         const string PrefMusic = "SavedMusicVol";
         const string PrefSfx = "SavedSFXVol";
 
@@ -365,6 +373,8 @@ namespace CuriesCrucible.Gameplay
             }
 
             RefreshUI(true);
+            CacheFullscreenBackdrops();
+            SyncFullscreenBackdrops(true);
         }
 
         /// <summary>
@@ -385,6 +395,7 @@ namespace CuriesCrucible.Gameplay
 
         void Update()
         {
+            SyncFullscreenBackdrops(false);
             HandleKeyboard();
             HandleButtonClickSfx();
             UpdateRecipeDrawerSlide();
@@ -392,8 +403,93 @@ namespace CuriesCrucible.Gameplay
             RefreshUI(false);
         }
 
+        void CacheFullscreenBackdrops()
+        {
+            _fullscreenBackdropRects.Clear();
+
+            AddPanelBackdropIfFound(pauseMenu != null ? pauseMenu.transform : null);
+            AddPanelBackdropIfFound(craftPanel != null ? craftPanel.transform : null);
+            AddPanelBackdropIfFound(optionsPanel != null ? optionsPanel.transform : null);
+
+            if (canvas != null)
+            {
+                Transform root = canvas.transform;
+                AddPanelBackdropIfFound(root.Find("Pause Menu"));
+                AddPanelBackdropIfFound(root.Find("Craft_panel"));
+                AddPanelBackdropIfFound(root.Find("GameoverPanel"));
+                AddPanelBackdropIfFound(root.Find("GameEndPanel"));
+                AddPanelBackdropIfFound(root.Find("GameEnd"));
+            }
+        }
+
+        void AddPanelBackdropIfFound(Transform panelRoot)
+        {
+            if (panelRoot == null)
+                return;
+
+            Transform bg = panelRoot.Find("bg") ?? panelRoot.Find("Bg") ?? panelRoot.Find("BG");
+            if (bg == null)
+                return;
+
+            RectTransform rt = bg.GetComponent<RectTransform>();
+            if (rt != null && !_fullscreenBackdropRects.Contains(rt))
+                _fullscreenBackdropRects.Add(rt);
+        }
+
         /// <summary>
-        /// Putar SFX klik otomatis untuk setiap tombol UI yang diklik (raycast di posisi kursor).
+        /// Memastikan backdrop gelap panel modal (Pause, Craft, GameOver, GameEnd) selalu
+        /// menutup penuh seluruh area Canvas saat layar berubah rasio (ultrawide / 16:10 / fullscreen WebGL)
+        /// tanpa mengubah ukuran atau posisi elemen UI anak di dalam panel.
+        /// </summary>
+        void SyncFullscreenBackdrops(bool force)
+        {
+            if (Screen.width <= 0 || Screen.height <= 0)
+                return;
+
+            if (!force && Screen.width == _lastBackdropScreenWidth && Screen.height == _lastBackdropScreenHeight)
+                return;
+
+            if (canvas == null)
+                canvas = GetComponentInParent<Canvas>();
+            if (canvas == null)
+                return;
+
+            RectTransform canvasRt = canvas.GetComponent<RectTransform>();
+            if (canvasRt == null || canvasRt.rect.width <= 1f || canvasRt.rect.height <= 1f)
+                return;
+
+            if (_fullscreenBackdropRects.Count == 0)
+                CacheFullscreenBackdrops();
+
+            // Overscan 160px mencegah celah sub-pixel di rasio layar lebar maupun non-16:9.
+            Vector2 targetSize = canvasRt.rect.size + new Vector2(160f, 160f);
+
+            for (int i = 0; i < _fullscreenBackdropRects.Count; i++)
+            {
+                RectTransform bgRt = _fullscreenBackdropRects[i];
+                if (bgRt == null)
+                    continue;
+
+                RectTransform parentRt = bgRt.parent as RectTransform;
+                Vector2 parentSize = parentRt != null ? parentRt.rect.size : Vector2.zero;
+
+                bgRt.anchorMin = Vector2.zero;
+                bgRt.anchorMax = Vector2.one;
+                bgRt.pivot = new Vector2(0.5f, 0.5f);
+                bgRt.sizeDelta = targetSize - parentSize;
+                bgRt.anchoredPosition = (parentRt != null && parentRt != canvasRt)
+                    ? -parentRt.anchoredPosition
+                    : Vector2.zero;
+            }
+
+            _lastBackdropScreenWidth = Screen.width;
+            _lastBackdropScreenHeight = Screen.height;
+        }
+
+        /// <summary>
+        /// Putar SFX klik otomatis untuk setiap tombol UI umum yang diklik (raycast di posisi kursor).
+        /// Mengecualikan tombol/slot aksi crafting (taruh bahan, slot kuali, ambil hasil, hapus kuali,
+        /// kartu bahan/resep) agar hanya memutar SFX khusus aksi crafting tanpa tumpang-tindih Button Click.
         /// Aman saat Time.timeScale = 0 (memakai Input langsung).
         /// </summary>
         void HandleButtonClickSfx()
@@ -407,14 +503,67 @@ namespace CuriesCrucible.Gameplay
             List<RaycastResult> hits = new List<RaycastResult>();
             EventSystem.current.RaycastAll(ped, hits);
 
-            for (int i = 0; i < hits.Count; i++)
+            if (hits.Count == 0)
+                return;
+
+            GameObject topGo = hits[0].gameObject;
+            if (topGo == null)
+                return;
+
+            Button btn = topGo.GetComponentInParent<Button>();
+            if (btn == null || !btn.isActiveAndEnabled || !btn.interactable)
+                return;
+
+            if (IsExcludedFromGenericButtonClickSfx(topGo, btn))
+                return;
+
+            GameAudioManager.Instance?.PlayUIButtonClickSFX();
+        }
+
+        bool IsExcludedFromGenericButtonClickSfx(GameObject hitGo, Button btn)
+        {
+            if (hitGo.GetComponentInParent<ExcludeFromButtonClickSfx>() != null ||
+                btn.GetComponent<ExcludeFromButtonClickSfx>() != null)
+                return true;
+
+            if (hitGo.GetComponentInParent<CraftIngredientDraggable>() != null ||
+                hitGo.GetComponentInParent<CauldronSlotDropZone>() != null)
+                return true;
+
+            if (btn == _craftResultButton || btn == craftBrewButton || btn == craftClearButton)
+                return true;
+
+            if (ingredientButtons != null)
             {
-                if (hits[i].gameObject != null && hits[i].gameObject.GetComponent<Button>() != null)
+                for (int i = 0; i < ingredientButtons.Length; i++)
                 {
-                    GameAudioManager.Instance?.PlayUIButtonClickSFX();
-                    return;
+                    if (ingredientButtons[i] == btn)
+                        return true;
                 }
             }
+
+            if (craftPanel != null && btn.transform.IsChildOf(craftPanel.transform))
+            {
+                string btnName = btn.gameObject.name;
+                if (btnName.IndexOf("Hasil", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    btnName.IndexOf("slot1", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    btnName.IndexOf("slot2", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    btnName.IndexOf("Card_Bahan", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    btnName.IndexOf("Recipe_Card", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    btnName.IndexOf("Simpan", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    btnName.IndexOf("Clear", System.StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        static void MarkExcludedFromButtonClickSfx(GameObject target)
+        {
+            if (target != null && target.GetComponent<ExcludeFromButtonClickSfx>() == null)
+                target.AddComponent<ExcludeFromButtonClickSfx>();
         }
 
         void ResolveManagers()
@@ -426,12 +575,15 @@ namespace CuriesCrucible.Gameplay
 
         void EnsureGameOverPopupController()
         {
-            if (FindObjectOfType<GameOverPopupController>() != null)
+            GameObject host = canvas != null ? canvas.gameObject : gameObject;
+            if (host == null)
                 return;
 
-            GameObject host = canvas != null ? canvas.gameObject : gameObject;
-            if (host != null && host.GetComponent<GameOverPopupController>() == null)
+            if (FindObjectOfType<GameOverPopupController>() == null && host.GetComponent<GameOverPopupController>() == null)
                 host.AddComponent<GameOverPopupController>();
+
+            if (FindObjectOfType<EndingVictoryPopupController>() == null && host.GetComponent<EndingVictoryPopupController>() == null)
+                host.AddComponent<EndingVictoryPopupController>();
         }
 
         void ApplyKeyboardTakeover()
@@ -454,6 +606,9 @@ namespace CuriesCrucible.Gameplay
 
         void HandleKeyboard()
         {
+            if (IsGameplayHudHidden)
+                return;
+
             // Tombol P: Hotkey Pause utama yang 100% aman di browser WebGL Fullscreen
             // (tidak bentrok dengan tombol Escape yang dipakai browser untuk keluar Fullscreen).
             if (Input.GetKeyDown(KeyCode.P))
@@ -679,8 +834,8 @@ namespace CuriesCrucible.Gameplay
             if (_phMeasuring || !_phResultVisible)
                 return;
 
-            alchemy.Brew();
-            GameAudioManager.Instance?.PlayTakeResultSFX();
+            if (alchemy.Brew())
+                GameAudioManager.Instance?.PlayTakeResultSFX();
 
             RefreshCraftPanel();
             RefreshUI(true);
@@ -1421,6 +1576,7 @@ namespace CuriesCrucible.Gameplay
             if (_craftResultButton == null)
                 _craftResultButton = targetImage.gameObject.AddComponent<Button>();
             _craftResultButton.targetGraphic = targetImage;
+            MarkExcludedFromButtonClickSfx(_craftResultButton.gameObject);
             _craftResultButton.onClick.RemoveAllListeners();
             _craftResultButton.onClick.AddListener(DoBrewFromCauldron);
         }
@@ -1576,6 +1732,7 @@ namespace CuriesCrucible.Gameplay
             {
                 Button btn = btnList[i];
                 ingredientButtons[i] = btn;
+                MarkExcludedFromButtonClickSfx(btn.gameObject);
 
                 btn.interactable = true;
                 int ingIdx = i;
@@ -1736,6 +1893,8 @@ namespace CuriesCrucible.Gameplay
                 if (simpanTrans != null)
                 {
                     craftBrewButton = simpanTrans.GetComponent<Button>() ?? simpanTrans.GetComponentInChildren<Button>(true);
+                    if (craftBrewButton != null)
+                        MarkExcludedFromButtonClickSfx(craftBrewButton.gameObject);
                     simpanTrans.gameObject.SetActive(false);
                 }
 
@@ -1747,6 +1906,7 @@ namespace CuriesCrucible.Gameplay
                     craftClearButton = FindButton(craftSub, "Clear", "clear", "Ulang", "Reset", "Kosongkan");
                 if (craftClearButton != null)
                 {
+                    MarkExcludedFromButtonClickSfx(craftClearButton.gameObject);
                     craftClearButton.onClick.RemoveAllListeners();
                     craftClearButton.onClick.AddListener(DoClearCauldron);
 
@@ -1764,6 +1924,7 @@ namespace CuriesCrucible.Gameplay
                 {
                     craftSlot1Image = s1.GetComponent<Image>() ?? s1.gameObject.AddComponent<Image>();
                     craftSlot1Image.raycastTarget = true;
+                    MarkExcludedFromButtonClickSfx(s1.gameObject);
 
                     CauldronSlotDropZone drop1 = s1.GetComponent<CauldronSlotDropZone>() ?? s1.gameObject.AddComponent<CauldronSlotDropZone>();
                     drop1.slotIndex = 0;
@@ -1781,6 +1942,7 @@ namespace CuriesCrucible.Gameplay
                 {
                     craftSlot2Image = s2.GetComponent<Image>() ?? s2.gameObject.AddComponent<Image>();
                     craftSlot2Image.raycastTarget = true;
+                    MarkExcludedFromButtonClickSfx(s2.gameObject);
 
                     CauldronSlotDropZone drop2 = s2.GetComponent<CauldronSlotDropZone>() ?? s2.gameObject.AddComponent<CauldronSlotDropZone>();
                     drop2.slotIndex = 1;
@@ -1835,9 +1997,11 @@ namespace CuriesCrucible.Gameplay
                         IngredientType ingType = (IngredientType)i;
                         Transform cardT = contentSub.Find("Card_" + ingType);
                         if (cardT == null) continue;
+                        MarkExcludedFromButtonClickSfx(cardT.gameObject);
 
                         Transform iconT = cardT.Find("Icon_Box");
                         if (iconT == null) continue;
+                        MarkExcludedFromButtonClickSfx(iconT.gameObject);
 
                         Image iconImg = iconT.GetComponent<Image>();
                         if (iconImg != null) iconImg.raycastTarget = true;
@@ -2505,6 +2669,7 @@ namespace CuriesCrucible.Gameplay
                 {
                     Transform card = content.Find("Recipe_Card_" + i);
                     if (card == null) continue;
+                    MarkExcludedFromButtonClickSfx(card.gameObject);
 
                     recipeCardRoots[i] = card as RectTransform;
                     _recipeCardFrames[i] = card.GetComponent<Image>();
@@ -2733,6 +2898,7 @@ namespace CuriesCrucible.Gameplay
 
             Button cardButton = cardGo.GetComponent<Button>();
             cardButton.targetGraphic = cardBg;
+            MarkExcludedFromButtonClickSfx(cardGo);
 
             ColorBlock cardColors = cardButton.colors;
             cardColors.normalColor = Color.white;
@@ -3231,10 +3397,100 @@ namespace CuriesCrucible.Gameplay
         void QuitToMenu()
         {
             Time.timeScale = 1f;
+            CuriesCrucible.Audio.GameAudioManager.Instance?.StopBgmForSceneTransition();
             if (!string.IsNullOrEmpty(mainMenuScene) && Application.CanStreamedLevelBeLoaded(mainMenuScene))
                 SceneManager.LoadScene(mainMenuScene);
             else
                 Debug.LogWarning("[UIBridge] Scene '" + mainMenuScene + "' tidak ada di Build Settings.");
+        }
+
+        /// <summary>
+        /// Menyembunyikan seluruh elemen HUD gameplay (Bottom_panel, pausebutton, Hotbar,
+        /// Txt_HudWave, Txt_HudTimer, topPanel) serta menutup Craft_panel dan Pause Menu
+        /// tepat saat memasuki jeda akhir permainan menuju GameoverPanel atau GameEnd.
+        /// </summary>
+        public void HideGameplayHUD()
+        {
+            IsGameplayHudHidden = true;
+
+            CloseCraftPanel();
+            CloseRecipeDrawer();
+
+            if (craftPanel != null) craftPanel.SetActive(false);
+            if (pauseMenu != null) pauseMenu.SetActive(false);
+            if (optionsPanel != null) optionsPanel.SetActive(false);
+
+            play_ui_manager legacyUi = FindObjectOfType<play_ui_manager>();
+            if (legacyUi != null)
+            {
+                if (legacyUi.panelCraft != null) legacyUi.panelCraft.SetActive(false);
+                if (legacyUi.panelPause != null) legacyUi.panelPause.SetActive(false);
+                if (legacyUi.panelOpsi != null) legacyUi.panelOpsi.SetActive(false);
+            }
+
+            if (bottomPanel != null) bottomPanel.SetActive(false);
+            if (topPanel != null) topPanel.SetActive(false);
+            if (hotbarRoot != null) hotbarRoot.SetActive(false);
+
+            ResolveAdditionalHudObjects();
+            if (_cachedPauseButtonObj != null) _cachedPauseButtonObj.SetActive(false);
+            if (_cachedHudWaveObj != null) _cachedHudWaveObj.SetActive(false);
+            if (_cachedHudTimerObj != null) _cachedHudTimerObj.SetActive(false);
+
+            GameOverPopupController.Instance?.SetHudForcedHidden(true);
+        }
+
+        /// <summary>
+        /// Memulihkan elemen HUD gameplay (Bottom_panel, pausebutton, Hotbar, Txt_HudWave,
+        /// Txt_HudTimer, topPanel) saat permainan di-restart / kembali aktif normal.
+        /// </summary>
+        public void RestoreGameplayHUD()
+        {
+            IsGameplayHudHidden = false;
+
+            if (craftPanel != null) craftPanel.SetActive(false);
+            if (pauseMenu != null) pauseMenu.SetActive(false);
+            if (optionsPanel != null) optionsPanel.SetActive(false);
+
+            if (bottomPanel != null) bottomPanel.SetActive(true);
+            if (topPanel != null) topPanel.SetActive(true);
+            if (hotbarRoot != null) hotbarRoot.SetActive(true);
+
+            ResolveAdditionalHudObjects();
+            if (_cachedPauseButtonObj != null) _cachedPauseButtonObj.SetActive(true);
+
+            GameOverPopupController popup = GameOverPopupController.Instance ?? FindObjectOfType<GameOverPopupController>();
+            if (popup != null)
+                popup.SetHudForcedHidden(false);
+            else
+            {
+                if (_cachedHudWaveObj != null) _cachedHudWaveObj.SetActive(true);
+                if (_cachedHudTimerObj != null) _cachedHudTimerObj.SetActive(true);
+            }
+        }
+
+        void ResolveAdditionalHudObjects()
+        {
+            Transform scope = canvas != null ? canvas.transform : null;
+            if (scope == null)
+            {
+                Canvas foundCanvas = GetComponentInParent<Canvas>() ?? FindObjectOfType<Canvas>();
+                if (foundCanvas != null) scope = foundCanvas.transform;
+            }
+
+            if (_cachedPauseButtonObj == null)
+            {
+                if (pauseOpenButton != null)
+                    _cachedPauseButtonObj = pauseOpenButton.gameObject;
+                else if (scope != null)
+                    _cachedPauseButtonObj = FindByName(scope, "pausebutton");
+            }
+
+            if (_cachedHudWaveObj == null && scope != null)
+                _cachedHudWaveObj = FindByName(scope, "Txt_HudWave");
+
+            if (_cachedHudTimerObj == null && scope != null)
+                _cachedHudTimerObj = FindByName(scope, "Txt_HudTimer");
         }
         // ------------------------------------------------------------------
         // Helpers
@@ -3314,4 +3570,16 @@ namespace CuriesCrucible.Gameplay
 {
     // Sprite ikon kini selalu dipasang langsung ke Image.sprite milik slot yang di-assign
     // di Inspector; penempatan sebagai child tidak lagi didukung.
+}
+
+namespace CuriesCrucible.UI
+{
+    /// <summary>
+    /// Penanda komponen UI (slot bahan, slot kuali, kotak Hasil, tombol Clear/Simpan,
+    /// kartu resep crafting) agar dikecualikan dari SFX Button Click global di GameplayUIBridge.
+    /// </summary>
+    [DisallowMultipleComponent]
+    public sealed class ExcludeFromButtonClickSfx : MonoBehaviour
+    {
+    }
 }

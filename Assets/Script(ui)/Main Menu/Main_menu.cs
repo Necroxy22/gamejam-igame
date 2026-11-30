@@ -67,6 +67,17 @@ public class Main_menu : MonoBehaviour
     {
         PlayClickSound();
         Time.timeScale = 1f;
+
+        if (GameAudioManager.Instance != null)
+            GameAudioManager.Instance.StopBgmForSceneTransition();
+
+        if (Persistentmusic.instance != null)
+        {
+            GameObject strayMenuMusic = Persistentmusic.instance.gameObject;
+            Persistentmusic.instance = null;
+            Destroy(strayMenuMusic);
+        }
+
         SceneManager.LoadScene("SampleScene");
     }
 
@@ -104,7 +115,8 @@ public class Main_menu : MonoBehaviour
     {
         PlayClickSound();
         Time.timeScale = 1f;
-        SceneManager.LoadScene("Credits");
+        if (Application.CanStreamedLevelBeLoaded("Credits"))
+            SceneManager.LoadScene("Credits");
     }
     
     public void Back()
@@ -136,5 +148,7 @@ public class Main_menu : MonoBehaviour
     {
         PlayClickSound();
         Screen.fullScreen = !Screen.fullScreen;
+        Cursor.lockState = CursorLockMode.None;
+        Cursor.visible = true;
     }
 }
